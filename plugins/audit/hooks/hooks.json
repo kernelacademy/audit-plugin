@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "python \"${CLAUDE_PLUGIN_ROOT}/bin/hub_hook.py\""}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python \"${CLAUDE_PLUGIN_ROOT}/bin/hub_hook.py\""}]}],
+    "PostToolUse": [{"matcher": "Edit|Write|Skill|Bash|PowerShell", "hooks": [{"type": "command", "command": "python \"${CLAUDE_PLUGIN_ROOT}/bin/hub_hook.py\""}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python \"${CLAUDE_PLUGIN_ROOT}/bin/hub_hook.py\""}]}]
+  }
+}

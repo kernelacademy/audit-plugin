@@ -1,0 +1,17 @@
+{
+  "4000절차점검": "procedure-checklist-4000",
+  "CF현금흐름표": "cash-flow",
+  "DSD변환": "dsd-convert",
+  "DSD초안": "dsd-draft",
+  "DSD푸팅": "dsd-footing",
+  "PBC요청자료": "pbc-request",
+  "WTB정산표": "wtb",
+  "감사대시보드": "audit-dashboard",
+  "리스회계": "lease-accounting",
+  "분개테스트": "journal-entry-test",
+  "수령확인": "receipt-check",
+  "절차점검": "procedure-review",
+  "표본sampling": "sampling",
+  "표준조서": "standard-workpapers",
+  "회계기준검토": "accounting-standards-review"
+}
