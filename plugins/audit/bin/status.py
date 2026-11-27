@@ -11,7 +11,9 @@ import re
 from pathlib import Path
 
 from facts import open_items, pbc_counts, read_records, received_files
-from paths import ROOT_MARK, case_info, find_case, list_cases, say
+from paths import MEMO, ROOT_MARK, case_info, find_case, list_cases, say
+
+MANAGER_DIR = "_감사매니저"
 from tokens import BASIS_USD, usd_of_totals
 
 # 색은 Kernel Academy 「오늘의 AI 비타민」 토큰(남색 글자 · 옅은 초록 블록 · 잎색 강조)을 따른다. AI감사팀 화면과 같다.
@@ -53,17 +55,179 @@ URL_OK = re.compile(r"https://claude\.ai/(code/)?artifact/[A-Za-z0-9_-]+")
 _ABS = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|/(?:Users|home)/)[^\s<>\"'|]*")
 
 
+# ---------------------------------------------------------------- 회사 한 건의 상태(2026-11-27, 법인세 _법인세실장 현황과 같은 꼴)
+# 진도 다섯 단계. 받은자료 폴더(00 받은자료)는 보지 않는다. 앞에서부터 처음으로 끝나지 않은 단계가 지금 단계다
+STAGES = [
+    ("시작", "요청자료 목록", ["_색인/시작자료.json"]),
+    ("위험평가", "정산표(8100B)", ["8000 감사완결/**/*정산표*/**/*.xlsx", "8000 감사완결/**/WTB_*.xlsx", "**/8100B_정산표*.xlsx"]),
+    ("실행", "분개테스트 · 계정별 조서", ["3000 위험대응/**/*.xlsx", "4000 계정별/**/*.xlsx"]),
+    ("보고", "DSD 초안 · 푸팅", ["8000 감사완결/**/*.dsd", "8000 감사완결/**/*푸팅*.xlsx", "**/*푸팅*.xlsx"]),
+    ("종결", "보관", ["_보관/**/*.*"]),
+]
+REPORT_DAYS = 80                     # 감사보고서 목표일 기본값: 결산일 + 80일(12월 결산이면 3월 셋째 주, 정기주총 일주일 전)
+SOON_DAYS = 30                       # 목표일까지 이 날수 안인데 정산표가 없으면 위험
+_CIRCLED = re.compile(r"[①②③④⑤⑥⑦⑧⑨⑩]")
+_DATE_HEAD = re.compile(r"^## (\d{4}-\d{2}-\d{2})")
+
+
+def _files(case: Path, pats: list[str]) -> list[Path]:
+    out = []
+    for pat in pats:
+        for p in case.glob(pat):
+            if p.is_file() and "00 받은자료" not in p.parts and not p.name.startswith("~$"):
+                out.append(p)
+    return out
+
+
+def _stage(case: Path) -> tuple[int, list[dict]]:
+    """(지금 단계 번호, 단계마다 {name, what, done})."""
+    rows = [{"name": n, "what": w, "done": bool(_files(case, pats))} for n, w, pats in STAGES]
+    now = next((i for i, r in enumerate(rows) if not r["done"]), len(rows))
+    return now, rows
+
+
+def _due(case: Path, fy_end: str) -> tuple[str, bool]:
+    """(감사보고서 목표일, 기본값인가). 감사건.json 의 report_due 가 있으면 그것."""
+    try:
+        d = json.loads((case / "_색인" / "감사건.json").read_text(encoding="utf-8"))
+        if isinstance(d, dict) and d.get("report_due"):
+            return str(d["report_due"])[:10], False
+    except (OSError, ValueError):
+        pass
+    try:
+        return (datetime.date.fromisoformat(fy_end) + datetime.timedelta(days=REPORT_DAYS)).isoformat(), True
+    except ValueError:
+        return "", True
+
+
+def _next_actions(case: Path) -> list[dict]:
+    try:
+        d = json.loads((case / "_색인" / "감사건.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    acts = d.get("next_actions") if isinstance(d, dict) else None
+    return [a for a in acts or [] if isinstance(a, dict) and a.get("title")]
+
+
+def _missing(case: Path) -> list[str]:
+    try:
+        d = json.loads((case / "_색인" / "문서목록.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    miss = d.get("missing") if isinstance(d, dict) else None
+    return [str(m.get("item") or m) if isinstance(m, dict) else str(m) for m in miss or []]
+
+
+def _memo(case: Path) -> str:
+    p = Path(case) / MEMO
+    return p.read_text(encoding="utf-8") if p.is_file() else ""
+
+
+def _findings(case: Path, memo: str, limit_days: int = 3) -> list[dict]:
+    """주요 검토결과: 진행메모 「날짜별 기록」 의 최근 기록에 적힌 「확인 필요」 와 _색인/이슈.json.
+    숫자는 스킬 · 진행메모에 적힌 글 그대로 옮긴다(현황이 새로 계산하지 않는다)."""
+    out, seen_days, day = [], [], ""
+    for line in memo.splitlines():
+        m = _DATE_HEAD.match(line)
+        if m:
+            day = m.group(1)
+            if day not in seen_days:
+                seen_days.append(day)
+            continue
+        if not day or len(seen_days) > limit_days:
+            continue
+        s = line.strip()
+        if s.startswith("- 확인 필요"):
+            body = _HEAD.sub("", s, count=1).strip()
+            parts = [x.strip(" ,·") for x in _CIRCLED.split(body) if x.strip(" ,·")]
+            if len(parts) <= 1 and len(body) > 60:
+                parts = _split_top(body)
+            for x in parts:
+                out.append({"text": x, "src": f"진행메모 {day}"})
+    try:
+        iss = json.loads((case / "_색인" / "이슈.json").read_text(encoding="utf-8"))
+        for x in (iss.get("issues") if isinstance(iss, dict) else iss) or []:
+            t = x.get("title") or x.get("text") if isinstance(x, dict) else str(x)
+            if t:
+                out.append({"text": str(t), "src": "_색인/이슈.json"})
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+_HEAD = re.compile(r"^- 확인 필요[^:：]{0,40}[:：]?")
+
+
+def _split_top(text: str) -> list[str]:
+    """괄호 밖의 「, 」 에서만 나눈다(괄호 안 목록은 한 항목으로 둔다)."""
+    out, depth, cur = [], 0, ""
+    for i, ch in enumerate(text):
+        depth += ch in "(（[「" 
+        depth -= ch in ")）]」" and depth > 0
+        if ch == "," and depth == 0 and text[i + 1:i + 2] == " ":
+            out.append(cur.strip())
+            cur = ""
+            continue
+        cur += ch
+    out.append(cur.strip())
+    return [x for x in out if x]
+
+
+def _decide(memo_open: list[str], acts: list[dict]) -> list[str]:
+    """정해 주실 것: 진행메모 남은 일 가운데 회계사 몫, 엔진 다음 할 일의 회계사 줄."""
+    out = [x for x in memo_open if "회계사" in x]
+    out += [a["title"] for a in acts if a.get("who") == "회계사" and a["title"] not in out]
+    return out
+
+
+def _status(stage_now: int, days_left: int | None, missing: int, decide: int) -> tuple[str, str]:
+    """(상태, 까닭). 위험 · 주의 · 계획대로 · 끝. 상수는 이 파일 위쪽(확인 전 기본값)."""
+    if stage_now >= len(STAGES):
+        return "끝", "보관까지 마침"
+    if days_left is not None and days_left < 0:
+        return "위험", f"보고서 목표일 지남 {-days_left}일({STAGES[stage_now][0]} 단계)"
+    if days_left is not None and days_left <= SOON_DAYS and stage_now <= 1:
+        return "위험", f"목표일 {days_left}일 남았는데 정산표 전"
+    why = []
+    if missing:
+        why.append(f"빠진 자료 {missing}건")
+    if decide:
+        why.append(f"정해 주실 것 {decide}건")
+    if why:
+        return "주의", " · ".join(why)
+    return "계획대로", "막힌 것 없음"
+
+
 def collect(root, today: str | None = None) -> dict:
     today = today or datetime.date.today().isoformat()
     out = {"cases": [], "log": [], "tokens": {"today": 0, "by_case": {}, "usd_today": 0.0, "usd_by_case": {}},
-           "made_at": datetime.datetime.now().isoformat(timespec="seconds")}
+           "made_at": datetime.datetime.now().isoformat(timespec="seconds"), "today": today, "root": str(root),
+           "brief": _brief(root)}
     for case in list_cases(root):
         info = case_info(case)
         name = f"{info['company']} {info['fy_end'][:4]}".strip()
         recs = read_records(case)
+        memo = _memo(case)
+        opened = open_items(case)
+        acts = _next_actions(case)
+        missing = _missing(case)
+        now, stages = _stage(Path(case))
+        due, due_default = _due(Path(case), info["fy_end"])
+        try:
+            days_left = (datetime.date.fromisoformat(due) - datetime.date.fromisoformat(today)).days if due else None
+        except ValueError:
+            days_left = None
+        decide = _decide(opened, acts)
+        status, reason = _status(now, days_left, len(missing), len(decide))
+        nxt = next((x for x in opened if "회계사" not in x), "") or next(
+            (a["title"] for a in acts if a.get("who") != "회계사"), "") or (
+            f"{STAGES[now][1]} 만들기" if now < len(STAGES) else "")
         out["cases"].append({"name": name, "path": str(case), "fy_end": info["fy_end"], "pbc": pbc_counts(case),
-                             "files": received_files(case), "open": open_items(case),
-                             "last_t": max((r["t"] for r in recs), default="")})
+                             "files": received_files(case), "open": opened,
+                             "last_t": max((r["t"] for r in recs), default=""),
+                             "stage_now": now, "stages": stages, "due": due, "due_default": due_default,
+                             "days_left": days_left, "status": status, "reason": reason, "next": nxt,
+                             "decide": decide, "missing": missing, "findings": _findings(Path(case), memo)})
         out["log"] += [{**r, "case": name, "case_path": str(case)} for r in recs]
         last: dict[str, dict] = {}
         for r in sorted(recs, key=lambda r: r["t"]):
@@ -78,9 +242,20 @@ def collect(root, today: str | None = None) -> dict:
             u = usd_of_totals(r["tokens"])
             out["tokens"]["usd_today"] += u
             out["tokens"]["usd_by_case"][name] = out["tokens"]["usd_by_case"].get(name, 0.0) + u
+    order = {"위험": 0, "주의": 1, "계획대로": 2, "끝": 3}
+    out["cases"].sort(key=lambda c: (order.get(c["status"], 9), c["days_left"] if c["days_left"] is not None else 9999))
     out["log"].sort(key=lambda r: r["t"], reverse=True)
     out["log"] = out["log"][:100]
     return out
+
+
+def _brief(root) -> dict:
+    """감사매니저가 쓴 가장 최근 브리핑(_감사매니저/브리핑_<날짜>.md)."""
+    d = Path(root) / MANAGER_DIR
+    files = sorted(d.glob("브리핑_*.md")) if d.is_dir() else []
+    if not files:
+        return {}
+    return {"name": files[-1].name, "text": files[-1].read_text(encoding="utf-8")}
 
 
 def scrub(detail: str, case_path: str) -> str:
@@ -94,18 +269,83 @@ def scrub(detail: str, case_path: str) -> str:
     return s.replace("\\", "/")
 
 
+_VIEW = """
+.top{display:flex;justify-content:space-between;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.top b{color:var(--ink);font-size:15px}
+.lede{font-size:20px;font-weight:800;color:var(--ink);margin:6px 0 2px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:14px 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.card .k{font-size:12px;color:var(--mute)}.card .v{font-size:22px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.card .s{font-size:12px;color:var(--mute)}
+.card.bad{border-color:var(--bad)}.card.hot{border-color:var(--leaf)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.d-위험{background:var(--bad)}.d-주의{background:var(--warn)}.d-계획대로{background:var(--leaf)}.d-끝{background:var(--mute)}
+.pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:700}
+.p-위험{background:var(--bad-soft);color:var(--bad)}.p-주의{background:var(--warn-soft);color:var(--warn)}
+.p-계획대로{background:var(--block);color:var(--leaf)}.p-끝{background:var(--block);color:var(--mute)}
+.case{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:8px 0}
+.case>summary{list-style:none;cursor:pointer;display:grid;grid-template-columns:96px 1.3fr 1.2fr 1.6fr 1.6fr 92px;gap:10px;padding:11px 14px;align-items:start}
+.case>summary::-webkit-details-marker{display:none}
+.case[open]>summary{border-bottom:1px solid var(--line)}
+.hdr{display:grid;grid-template-columns:96px 1.3fr 1.2fr 1.6fr 1.6fr 92px;gap:10px;padding:0 14px;font-size:12px;color:var(--mute);font-weight:700}
+.bar{display:flex;gap:3px;margin:4px 0 3px}.bar i{flex:1;height:5px;border-radius:3px;background:var(--line)}
+.bar i.on{background:var(--leaf)}
+.sub{font-size:12px;color:var(--mute)}
+.body{padding:10px 16px 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.body h4{margin:2px 0 6px;font-size:13px;color:var(--ink)}
+.body li{margin:2px 0}.src{color:var(--mute);font-size:11px}
+details.sec{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:10px 0;padding:10px 14px}
+details.sec>summary{cursor:pointer;font-weight:800;color:var(--ink)}
+.brief{white-space:pre-wrap;font-size:13px}
+@media (max-width:760px){.case>summary,.hdr{grid-template-columns:1fr 1fr}.hdr{display:none}}
+"""
+_EXTRA_LIGHT = "--bad:#b42318;--bad-soft:#fdecea"
+_EXTRA_DARK = "--bad:#ff8a80;--bad-soft:#3a1715"
+
+
 def _main(data: dict, publish: bool) -> str:
     e = html.escape
     num = lambda v: f"{int(v):,}"  # noqa: E731
+    cases = data["cases"]
+    cnt = {k: sum(1 for c in cases if c["status"] == k) for k in ("계획대로", "주의", "위험", "끝")}
+    decide_n = sum(len(c["decide"]) for c in cases)
+    near = min((c for c in cases if c["days_left"] is not None and c["status"] != "끝"),
+               key=lambda c: c["days_left"], default=None)
+
+    def path(c, s):
+        return scrub(s, c["path"]) if publish else s
+
+    def due_text(c):
+        if c["days_left"] is None:
+            return "목표일 없음"
+        dd = c["days_left"]
+        t = f"D-{dd}" if dd >= 0 else f"{-dd}일 지남"
+        return f"보고서 {c['due']} · {t}" + (" (기본값)" if c["due_default"] else "")
+
     rows = []
-    for c in data["cases"]:
-        req = (f"<td>{c['pbc'].get('받음', 0)}</td><td class=\"miss\">{c['pbc'].get('빠짐', 0)}</td>"
-               if c["pbc"] else '<td colspan="2" class="meta">목록 없음</td>')
-        rows.append(f"<tr><td>{e(c['name'])}</td><td>{e(c['fy_end'])}</td>{req}<td>{c['files']}</td>"
-                    f"<td>{len(c['open'])}</td><td>{e(c['last_t'][5:16])}</td></tr>")
-    todo = "".join(
-        f"<h3>{e(c['name'])}</h3><ul>" + ("".join(f"<li>{e(x)}</li>" for x in c["open"]) or "<li>없음</li>") + "</ul>"
-        for c in data["cases"])
+    for c in cases:
+        bar = "".join(f'<i class="{"on" if s["done"] else ""}" title="{e(s["name"])} · {e(s["what"])}"></i>'
+                      for s in c["stages"])
+        stage = STAGES[c["stage_now"]][0] if c["stage_now"] < len(STAGES) else "끝"
+        req = (f"요청 받음 {c['pbc'].get('받음', 0)} · 빠짐 {len(c['missing']) or c['pbc'].get('빠짐', 0)}"
+               if c["pbc"] else "요청 목록 없음")
+        top = c["findings"][:2]
+        find = ("".join(f"<div>· {e(f['text'][:70])}{'…' if len(f['text']) > 70 else ''}</div>" for f in top)
+                + (f'<div class="sub">외 {len(c["findings"]) - 2}건</div>' if len(c["findings"]) > 2 else "")) or '<span class="sub">아직 없음</span>'
+        li = lambda xs: "".join(f"<li>{e(x)}</li>" for x in xs) or '<li class="sub">없음</li>'  # noqa: E731
+        fl = "".join(f'<li>{e(f["text"])} <span class="src">{e(f["src"])}</span></li>' for f in c["findings"]) or '<li class="sub">없음</li>'
+        rows.append(f"""<details class="case"><summary>
+<div><span class="pill p-{e(c['status'])}"><span class="dot d-{e(c['status'])}"></span>{e(c['status'])}</span></div>
+<div><b>{e(c['name'])}</b><div class="sub">{e(due_text(c))}</div></div>
+<div><div class="bar">{bar}</div>지금 {e(stage)}<div class="sub">{e(req)} · 받은자료 {c['files']}개</div></div>
+<div>{find}</div>
+<div>{e(c['reason'])}<div class="sub">다음: {e(c['next'] or '-')}</div></div>
+<div>{f'<span class="pill p-주의">{len(c["decide"])}건</span>' if c['decide'] else '<span class="sub">-</span>'}</div>
+</summary><div class="body">
+<div><h4>주요 검토결과 {len(c['findings'])}건</h4><ul>{fl}</ul></div>
+<div><h4>정해 주실 것 {len(c['decide'])}건</h4><ul>{li(c['decide'])}</ul><h4 style="margin-top:12px">빠진 자료 {len(c['missing'])}건</h4><ul>{li(c['missing'])}</ul></div>
+<div><h4>그 밖의 남은 일</h4><ul>{li([x for x in c['open'] if x not in c['decide']])}</ul><p class="sub">회사 폴더 {e(path(c, c['path']))} · 마지막 작업 {e(c['last_t'][5:16] or '-')}</p></div>
+</div></details>""")
 
     def detail(r):
         d = str(r.get("detail") or "")
@@ -113,39 +353,70 @@ def _main(data: dict, publish: bool) -> str:
 
     log = "".join(
         f"<tr><td>{e(r['t'][5:16])}</td><td>{e(r['case'])}</td><td>{e(r['kind'])}</td>"
-        f"<td class=\"text\">{e(detail(r))}</td></tr>" for r in data["log"])
+        f"<td class=\"text\">{e(detail(r))}</td></tr>" for r in data["log"][:40])
     t = data["tokens"]
     usd, by_usd = t.get("usd_today", 0.0), t.get("usd_by_case", {})
     tok = (f"<span>오늘 토큰 <b>{num(t['today'])}</b></span>"
            f"<span>API 단가로 환산하면 약 <b>${usd:,.2f}</b> · Max 요금제 월 ${BASIS_USD} 의 {usd / BASIS_USD * 100:.1f}%</span>"
            + "".join(f"<span>{e(k)} {num(v)} (약 ${by_usd.get(k, 0.0):,.2f})</span>" for k, v in t["by_case"].items()))
-    title = "AI감사팀 현황" if publish else "감사 현황"
-    again = f"다시 올리려면 {say('현황게시')}" if publish else f"다시 만들려면 {say('현황')}"
+    brief = data.get("brief") or {}
+    again = "다시 올리려면 「현황 게시해 주십시오」 라고 요청합니다" if publish else f"다시 만들려면 {say('현황')}"
+    lede = (f"{len(cases)}곳 가운데 {cnt['계획대로']}곳 계획대로, {cnt['주의']}곳 주의, {cnt['위험']}곳 위험"
+            + (f", {cnt['끝']}곳 끝" if cnt["끝"] else "")) if cases else "회사가 없습니다"
+    near_txt = (f"{e(near['name'])} · {e(near['due'])}" if near else "-")
+    near_v = (f"D-{near['days_left']}" if near and near["days_left"] >= 0 else (f"{-near['days_left']}일 지남" if near else "-"))
     return f"""<main>
-<h1>{title}</h1><p class="meta">만든 시각 {e(data['made_at'])} · {again}</p>
-<div class="tok">{tok}</div>
-<h2>회사</h2><div class="wrap"><table><tr><th>회사</th><th>결산일</th><th>요청 받음</th><th>빠짐</th><th>받은자료</th><th>남은 일</th><th>마지막 작업</th></tr>{''.join(rows)}</table></div>
-<h2>남은 일</h2>{todo or '<p class="meta">회사가 없습니다</p>'}
-<h2>작업 로그</h2><div class="wrap"><table><tr><th>시각</th><th>회사</th><th>종류</th><th>내용</th></tr>{log}</table></div>
+<div class="top"><b>감사 현황</b><span class="meta">기준일 {e(data['today'])} · 만든 시각 {e(data['made_at'][11:16])}</span></div>
+<p class="meta">감사매니저 · {again}</p>
+<div class="lede">{lede}</div>
+<p class="meta">상태는 보고서 목표일 · 진도 · 빠진 자료 · 정해 주실 것으로 정합니다(확인 전 기본 규칙). 검토결과 숫자는 스킬 결과와 진행메모에 적힌 그대로입니다.</p>
+<div class="cards">
+<div class="card"><div class="k">계획대로</div><div class="v"><span class="dot d-계획대로"></span>{cnt['계획대로']}곳</div><div class="s">막힌 것 없음</div></div>
+<div class="card"><div class="k">주의</div><div class="v"><span class="dot d-주의"></span>{cnt['주의']}곳</div><div class="s">빠진 자료 · 정해 주실 것</div></div>
+<div class="card{' bad' if cnt['위험'] else ''}"><div class="k">위험</div><div class="v"><span class="dot d-위험"></span>{cnt['위험']}곳</div><div class="s">목표일 지남 · 임박인데 정산표 전</div></div>
+<div class="card{' hot' if decide_n else ''}"><div class="k">정해 주실 것</div><div class="v">{decide_n}건</div><div class="s">해당 여부 · 중요성 · 재요청 · 발송</div></div>
+<div class="card"><div class="k">가장 가까운 보고서 목표일</div><div class="v">{near_v}</div><div class="s">{near_txt}</div></div>
+</div>
+<h2 style="border:0;margin-bottom:4px">감사 건 <span class="meta">급한 곳부터 · 줄을 누르면 검토결과 · 정해 주실 것 · 빠진 자료가 펼쳐집니다</span></h2>
+<div class="hdr"><div>상태</div><div>회사</div><div>진도</div><div>주요 검토결과</div><div>걸린 것 · 다음</div><div>정해 주실 것</div></div>
+{''.join(rows) or '<p class="meta">회사가 없습니다</p>'}
+<details class="sec"><summary>감사매니저 브리핑 <span class="meta">{e(brief.get('name', '아직 없음'))}</span></summary><div class="brief">{e(brief.get('text', ''))}</div></details>
+<details class="sec"><summary>작업 일지 <span class="meta">최근 40줄</span></summary><div class="wrap"><table><tr><th>시각</th><th>회사</th><th>종류</th><th>내용</th></tr>{log}</table></div></details>
+<details class="sec"><summary>오늘 토큰</summary><div class="tok">{tok}</div></details>
+<p class="meta" style="margin-top:18px">값은 감사 루트의 회사 폴더(_색인 · 진행메모 · _기록)에서만 읽습니다. 해당 여부 · 중요성 · 결론 · 감사의견과 메일 발송은 회계사가 합니다.</p>
 </main>"""
 
 
 def render(data: dict) -> str:
     return f"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>감사 현황</title><style>{CSS}</style></head><body>{_main(data, False)}</body></html>
+<title>감사 현황</title><style>{CSS}
+:root{{{_EXTRA_LIGHT}}}@media (prefers-color-scheme:dark){{:root{{{_EXTRA_DARK}}}}}{_VIEW}</style></head><body>{_main(data, False)}</body></html>
 """
 
 
 def render_publish(data: dict) -> str:
     """아티팩트 게시 규칙에 맞는 판: doctype · html · head · body 없이 title · style · 본문."""
-    return (f'<title>AI감사팀 현황</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n'
-            f"<style>\n{CSS_PUBLISH}\n</style>\n{_main(data, True)}\n")
+    return (f'<title>감사 현황</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n'
+            f"<style>\n{CSS_PUBLISH}\n:root{{{_EXTRA_LIGHT}}}\n"
+            f"@media (prefers-color-scheme:dark){{:root:not([data-theme=\"light\"]){{{_EXTRA_DARK}}}}}\n"
+            f":root[data-theme=\"dark\"]{{{_EXTRA_DARK}}}\n{_VIEW}\n</style>\n{_main(data, True)}\n")
+
+
+def write_json(root, data: dict) -> Path:
+    """감사매니저 · 브리핑이 읽는 현황.json(<감사 루트>/_감사매니저/현황.json)."""
+    p = Path(root).resolve() / MANAGER_DIR / "현황.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    slim = {k: v for k, v in data.items() if k != "log"}
+    p.write_text(json.dumps(slim, ensure_ascii=False, indent=1), encoding="utf-8")
+    return p
 
 
 def write_status(root, today: str | None = None) -> Path:
+    data = collect(root, today)
     p = Path(root).resolve() / "_현황.html"
-    p.write_text(render(collect(root, today)), encoding="utf-8")
+    p.write_text(render(data), encoding="utf-8")
+    write_json(root, data)
     return p
 
 

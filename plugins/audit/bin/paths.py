@@ -60,12 +60,9 @@ def plugin_name() -> str:
         return "audit-agents"
 
 
-_CMD_RENAME = {'설치': '루트설치'}   # 플러그인 audit 에서 바꾼 명령 이름
-
-
 def say(name: str) -> str:
     """안내 문장에 쓰는 부르는 법. 플러그인은 명령, 스킬만 설치했으면 감사세팅 스킬에 하는 말."""
-    return f"/{plugin_name()}:{_CMD_RENAME.get(name, name)}" if as_plugin() else f"「{name}」(감사세팅 스킬)"
+    return f"/{plugin_name()}:{name}" if as_plugin() else f"「{name}」(감사세팅 스킬)"
 
 
 def gamsa_home() -> Path:
