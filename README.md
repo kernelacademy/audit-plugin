@@ -17,7 +17,7 @@ claude plugin install audit@kernel-academy-audit
 
 ## 명령
 
-| 명령 | 하는 일 |
+| 명령 | |
 |---|---|
 | `/audit:설치` | 감사 루트를 만들고 이 PC 를 점검한다 |
 | `/audit:새회사` | 회사 감사 폴더 · 권한 파일 · 회사 CLAUDE.md(인차지 설계 카드) · 진행메모를 만든다 |
