@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from facts import open_items, pbc_counts, read_records, received_files
+from facts import last_mark, new_received, open_items, pbc_counts, read_records, received_files
 from paths import MEMO, ROOT_MARK, case_info, find_case, list_cases, say
 
 MANAGER_DIR = "_감사매니저"
@@ -223,7 +223,8 @@ def collect(root, today: str | None = None) -> dict:
             (a["title"] for a in acts if a.get("who") != "회계사"), "") or (
             f"{STAGES[now][1]} 만들기" if now < len(STAGES) else "")
         out["cases"].append({"name": name, "path": str(case), "fy_end": info["fy_end"], "pbc": pbc_counts(case),
-                             "files": received_files(case), "open": opened,
+                             "files": received_files(case), "new_files": new_received(case),
+                             "marked_at": last_mark(case).get("at", ""), "open": opened,
                              "last_t": max((r["t"] for r in recs), default=""),
                              "stage_now": now, "stages": stages, "due": due, "due_default": due_default,
                              "days_left": days_left, "status": status, "reason": reason, "next": nxt,
@@ -337,7 +338,7 @@ def _main(data: dict, publish: bool) -> str:
         rows.append(f"""<details class="case"><summary>
 <div><span class="pill p-{e(c['status'])}"><span class="dot d-{e(c['status'])}"></span>{e(c['status'])}</span></div>
 <div><b>{e(c['name'])}</b><div class="sub">{e(due_text(c))}</div></div>
-<div><div class="bar">{bar}</div>지금 {e(stage)}<div class="sub">{e(req)} · 받은자료 {c['files']}개</div></div>
+<div><div class="bar">{bar}</div>지금 {e(stage)}<div class="sub">{e(req)} · 받은자료 {c['files']}개{f" · 새 자료 {len(c['new_files'])}개" if c['new_files'] else ""}</div></div>
 <div>{find}</div>
 <div>{e(c['reason'])}<div class="sub">다음: {e(c['next'] or '-')}</div></div>
 <div>{f'<span class="pill p-주의">{len(c["decide"])}건</span>' if c['decide'] else '<span class="sub">-</span>'}</div>

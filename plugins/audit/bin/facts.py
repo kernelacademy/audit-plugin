@@ -72,6 +72,47 @@ def received_files(case) -> int:
     return sum(1 for p in base.rglob("*") if p.is_file() and not p.name.startswith("~$")) if base.is_dir() else 0
 
 
+SNAPSHOT = Path("_색인") / "반영기록.json"   # 감사매니저가 회사 하나를 마칠 때 받은자료 목록을 적어 둔다(0.4.2)
+
+
+def _received_now(case) -> dict[str, list[int]]:
+    base = Path(case) / "00 받은자료"
+    if not base.is_dir():
+        return {}
+    out = {}
+    for p in base.rglob("*"):
+        if p.is_file() and not p.name.startswith("~$"):
+            st = p.stat()
+            out[p.relative_to(base).as_posix()] = [st.st_size, int(st.st_mtime)]
+    return out
+
+
+def last_mark(case) -> dict:
+    d = _read_json(Path(case) / SNAPSHOT)
+    return d if isinstance(d, dict) and isinstance(d.get("files"), dict) else {}
+
+
+def new_received(case) -> list[dict]:
+    """지난 반영 뒤 새로 들어왔거나 바뀐 받은자료. 반영기록이 없으면 받은자료 전부가 새것이다."""
+    seen = last_mark(case).get("files", {})
+    out = []
+    for rel, sig in sorted(_received_now(case).items()):
+        if rel not in seen:
+            out.append({"file": rel, "change": "새로 들어옴"})
+        elif list(seen[rel]) != sig:
+            out.append({"file": rel, "change": "바뀜"})
+    return out
+
+
+def mark_received(case, at: str) -> dict:
+    """지금 받은자료 목록을 반영기록에 적는다. 다음 실행은 이 뒤에 들어온 것만 새것으로 본다."""
+    data = {"at": at, "files": _received_now(case)}
+    p = Path(case) / SNAPSHOT
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"at": at, "files": len(data["files"])}
+
+
 def open_items(case) -> list[str]:
     p = Path(case) / MEMO
     if not p.is_file():
@@ -89,5 +130,6 @@ def case_line(case) -> str:
     info = case_info(case)
     pbc = pbc_counts(case)
     req = f"요청 받음 {pbc.get('받음', 0)} · 빠짐 {pbc.get('빠짐', 0)}" if pbc else "요청 목록 없음"
-    return (f"{info['company']} (결산일 {info['fy_end']}) · {req} · 받은자료 {received_files(case)}개 · "
+    return (f"{info['company']} (결산일 {info['fy_end']}) · {req} · 받은자료 {received_files(case)}개"
+            f"(지난 반영 뒤 새 자료 {len(new_received(case))}개) · "
             f"남은 일 {len(open_items(case))}")

@@ -1,4 +1,4 @@
-"""감사에이전트 명령줄: setup · newcase · status · team · check."""
+"""감사에이전트 명령줄: setup · newcase · status · team · board · changes · mark · check."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from board import summary, write_board  # noqa: E402
 from checks import run_checks  # noqa: E402
+from facts import last_mark, mark_received, new_received  # noqa: E402
 from paths import base_dir, find_case, find_root, say, skill_dir  # noqa: E402
 from setup import make_root, new_case, repair_settings  # noqa: E402
 from status import get_publish_url, set_publish_url, write_publish, write_status  # noqa: E402
@@ -67,6 +68,10 @@ def main(argv=None) -> int:
     b = sub.add_parser("board", help="회사 한 건의 감사대시보드(스킬 · 에이전트 · 회계사 구분)")
     b.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
     b.add_argument("--open", action="store_true")
+    w = sub.add_parser("changes", help="지난 반영 뒤 새로 들어왔거나 바뀐 받은자료(감사매니저가 회사마다 처음에 본다)")
+    w.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
+    k = sub.add_parser("mark", help="지금 받은자료 목록을 반영기록에 적는다(감사매니저가 회사 하나를 마칠 때)")
+    k.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
     c = sub.add_parser("check")
     c.add_argument("--root")
     args = p.parse_args(argv)
@@ -79,6 +84,19 @@ def main(argv=None) -> int:
         if _bad_date(args.fy_end):
             print("결산일은 YYYY-MM-DD 형식으로 적어 주십시오.", file=sys.stderr)
             return 2
+
+    if args.cmd in ("changes", "mark"):
+        case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
+        if case is None:
+            print("회사 폴더를 찾지 못했습니다. 회사 폴더에서 돌리거나 --case 로 주십시오", file=sys.stderr)
+            return 2
+        if args.cmd == "changes":
+            print(json.dumps({"since": last_mark(case).get("at", ""), "files": new_received(case)},
+                             ensure_ascii=False, indent=1))
+        else:
+            print(json.dumps(mark_received(case, datetime.datetime.now().isoformat(timespec="seconds")),
+                             ensure_ascii=False))
+        return 0
 
     if args.cmd == "board":
         case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
