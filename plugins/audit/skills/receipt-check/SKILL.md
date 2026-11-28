@@ -9,7 +9,7 @@ PBC요청자료 스킬의 `next` 를 돌리고, 엔진이 못 보는 것(기간 
 
 ## 순서
 
-PBC요청자료 스킬 폴더(아래 `<PBC>`)는 `${CLAUDE_PLUGIN_ROOT}/skills/PBC요청자료` 다. 그 글이 경로로 바뀌지 않았으면, 이 SKILL.md 가 있는 폴더의 형제 폴더 `PBC요청자료` 를 쓴다(이 플러그인의 `skills/PBC요청자료`). 명령은 cd 하지 않고 절대 경로로 돌리고, 앞에 환경변수를 붙이지 않는다. 회사 폴더 권한 파일이 utf-8 출력을 켜 두었다.
+PBC요청자료 스킬 폴더(아래 `<PBC>`)는 `${CLAUDE_PLUGIN_ROOT}/skills/pbc-request` 다. 그 글이 경로로 바뀌지 않았으면, 이 SKILL.md 가 있는 폴더의 형제 폴더 `pbc-request` 를 쓴다(이 플러그인의 `skills/pbc-request`). 명령은 cd 하지 않고 절대 경로로 돌리고, 앞에 환경변수를 붙이지 않는다. 회사 폴더 권한 파일이 utf-8 출력을 켜 두었다.
 
 1. **요청 목록 확인**: `_색인/시작자료.json` 이 없으면 PBC요청자료 스킬의 `start` 가 먼저다. 그렇게 말하고 멈춘다. 있으면 `_색인/문서목록.json` 의 `missing`(빠진 자료 목록)과 `files`(받은자료 목록)를 기억한다.
 2. **엔진 돌리기**: `python "<PBC>/scripts/run.py" next "<회사 폴더>"`.

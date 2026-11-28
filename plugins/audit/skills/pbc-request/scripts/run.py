@@ -3,7 +3,7 @@
 
     python run.py new   <감사 폴더> --company 회사 --fy-end 2025-12-31 [--fy-start 2025-01-01] [--first-year]
     python run.py start <감사 폴더> [--no-ocr]   받은자료를 읽고 요청자료 목록(PBC) · 요청 메일 초안 · 1100 · 1200 · 2100 초안을 만든다
-    python run.py text  <PDF>                PDF 쪽마다 글자를 보인다(AI 가 판독 필요 항목을 읽을 때)
+    python run.py text  <PDF>                PDF 쪽마다 글자를 보인다(AI 가 판독 필요 항목을 읽을 때). 스캔본은 start 가 남긴 OCR 저장본을 「OCR 판독(확인 전)」 으로
     python run.py apply <감사 폴더> <patch.json>   AI · 사람 판독(전기 감사인 · 의견 · 강조사항 · 업종)을 넣는다. 숫자는 넣지 못한다
     python run.py next  <감사 폴더>          빠진 자료와 다음 할 일을 다시 정한다(자료가 더 들어온 뒤)
     python run.py mail  <감사 폴더>          지금 빠진 자료로 요청 메일 초안을 다시 쓴다
@@ -67,9 +67,11 @@ def _start(a) -> int:
 
 
 def _text(a) -> int:
-    from audit import index, reader
+    from audit import index, ocr, reader
 
     pages = reader.pdf_text(Path(a.pdf))
+    if pages and all(len("".join(t.split())) < index.NO_TEXT_MIN for _, t in pages) and _ocr_text(Path(a.pdf), len(pages)):
+        return 0                         # 스캔본인데 start 가 남긴 kordoc OCR 저장본이 있다(2026-11-28)
     empty = 0
     for no, text in pages:
         print(f"--- {no}쪽")
@@ -80,6 +82,26 @@ def _text(a) -> int:
     if pages and empty == len(pages):
         print(f"주의: 글자 층이 없는 PDF 입니다(스캔본, {len(pages)}쪽). 쪽 그림으로 읽어 주십시오")
     return 0
+
+
+def _ocr_text(pdf: Path, n_pages: int) -> bool:
+    """글자 층 없는 PDF 의 OCR 저장본(_색인/ocr/<sha 16자>.md)을 쪽마다 보인다. 저장본이 없으면 False.
+    표 줄은 칸을 「 | 」 로 잇는다. OCR 숫자 · 날짜는 판독이라 확인 전이다(ocr.py 실측 오독 참고)."""
+    from audit import ocr
+
+    md = ocr.find(pdf)
+    if md is None:
+        return False
+    got = ocr.pages_of(md.read_text(encoding="utf-8"))
+    print(f"OCR 판독(확인 전): 글자 층이 없는 PDF 라 start 가 kordoc 으로 읽어 둔 저장본을 보입니다({md})")
+    print("숫자 · 날짜는 잘못 읽었을 수 있습니다. 조서에 쓰는 값은 쪽 그림과 맞춰 본 뒤 씁니다")
+    for no, t in got:
+        print(f"--- {no}쪽 (OCR 판독, 확인 전)")
+        for r in ocr.rows(t):
+            print(" | ".join(c for c in r))
+    if len(got) != n_pages:
+        print(f"주의: OCR 저장본 쪽 수 {len(got)} 와 PDF 쪽 수 {n_pages} 가 다릅니다. 빠진 쪽은 쪽 그림으로 읽어 주십시오")
+    return True
 
 
 def _apply(a) -> int:

@@ -6,7 +6,8 @@
   read_prior_workpapers(paths)                 전기조서 엑셀(2700A · 8100B · 8100A) 판독
   apply(d, patch)                              엔진이 못 찾은 글 항목(감사인 · 의견 · 업종 등)을 AI · 사람 판독으로 넣는다
   mark_requested(d, at)                        요청 메일을 보낸 날을 빠진 자료에 적는다(회계사가 보낸 뒤)
-  write_mail(d)                                빠진 자료 요청 메일 초안(.txt)을 1000 감사계약/ 에 쓴다
+  write_mail(d)                                빠진 자료 요청 메일 초안(.txt)을 1000 감사계약/ 에 쓴다(같은 날 판이 있으면 _2 · _3)
+  latest_mail(d)                               가장 최근 요청 메일 초안
 
 숫자는 엔진이 표 칸 · 엑셀 셀에서 읽은 값만 쓴다. 감사의견 · 감사인 같은 글 항목은 정해진 문형으로 찾고,
 못 찾으면 비워 두고 need_ai 에 남긴다. 판단 칸(계약 수락 · 위험 평가 · 결론)은 기입란으로 비운다.
@@ -1341,10 +1342,43 @@ def write_mail(d: Path, at: date | None = None) -> Path | None:
         lines += ["", "[감사반 확인용: 담당자별 받을 자료. 보내기 전에 이 아래를 지웁니다]"]
         for name in sorted(by, key=lambda x: (x == "미배정", x)):
             lines.append(f"{name}: " + ", ".join(f"{k}번" + (f"(조서 {m['workpaper']})" if m.get("workpaper") else "") for k, m in by[name]))
-    p = d / "1000 감사계약" / f"{MAIL_PREFIX}{at.isoformat()}.txt"
+    text = "\n".join(lines) + "\n"
+    last = latest_mail(d, at)
+    if last and last.read_text(encoding="utf-8") == text:
+        return last                     # 같은 날 같은 내용이면 판을 늘리지 않는다
+    p = mail_path(d, at)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    p.write_text(text, encoding="utf-8")
     return p
+
+
+MAIL_RE = re.compile(r"^" + re.escape(MAIL_PREFIX) + r"(\d{4}-\d{2}-\d{2})(?:_(\d+))?\.txt$")
+
+
+def _mails(d: Path) -> list[tuple[str, int, Path]]:
+    """1000 감사계약/ 의 요청 메일 초안들 (날짜, 꼬리 번호, 경로). 꼬리 없는 첫 판은 1 이다."""
+    base = Path(d) / "1000 감사계약"
+    out = []
+    if base.is_dir():
+        for p in base.iterdir():
+            m = MAIL_RE.match(p.name)
+            if m and p.is_file():
+                out.append((m.group(1), int(m.group(2) or 1), p))
+    return sorted(out, key=lambda x: (x[0], x[1]))
+
+
+def mail_path(d: Path, at: date) -> Path:
+    """새로 쓸 요청 메일 초안 경로. 같은 날 판이 있으면 앞 판(회계사가 고쳤을 수 있다)을 덮지 않고 _2 · _3 을 붙인다(2026-11-28)."""
+    day = at.isoformat()
+    n = max((k for x, k, _ in _mails(d) if x == day), default=0)
+    tail = "" if n == 0 else f"_{n + 1}"
+    return Path(d) / "1000 감사계약" / f"{MAIL_PREFIX}{day}{tail}.txt"
+
+
+def latest_mail(d: Path, at: date | None = None) -> Path | None:
+    """가장 최근 요청 메일 초안(날짜가 늦은 것, 같은 날이면 꼬리 번호가 큰 것). at 을 주면 그날 판 가운데서."""
+    got = [p for x, _, p in _mails(d) if at is None or x == at.isoformat()]
+    return got[-1] if got else None
 
 
 def mark_requested(d: Path, at: str, now: str | None = None) -> int:

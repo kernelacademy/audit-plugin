@@ -104,6 +104,11 @@ def _ignored(name: str, std: dict) -> bool:
     return any(fnmatch.fnmatch(name, pat) for pat in std.get("ignore", []))
 
 
+def _root_allowed(top: str, std: dict) -> bool:
+    """감사 폴더 맨 위의 이 이름(파일 또는 폴더)이 일부러 두는 것인지(folder_standard root_allowed). 폴더면 그 아래 전부."""
+    return any(fnmatch.fnmatch(top, pat) for pat in std.get("root_allowed", []))
+
+
 def _sha(p: Path) -> str:
     h = hashlib.sha256()
     with p.open("rb") as f:
@@ -292,6 +297,8 @@ def scan(engagement_dir: Path, now: str | None = None, quiet_log: bool = False) 
         top = parts[0]
         if top == "_색인" or (folders.get(top) or {}).get("role") == "versions":
             continue                         # _판(수정 반영 판)은 받은자료도 조서도 아니다
+        if _root_allowed(top, std):
+            continue                         # 플러그인이 맨 위에 두는 CLAUDE.md · 진행메모.md · .claude/(2026-11-28)
         entry = {"path": rel, "sha256": _sha(p), "size": p.stat().st_size,
                  "modified": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
                  "role": "unknown", "folder_kind": None, "kind": "알 수 없음", "kind_basis": "폴더", "confirmed": False,
