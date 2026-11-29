@@ -2,9 +2,11 @@
 
   python check.py --list 4000C            절차 목록을 보인다
   python check.py <파일.md> --area 4000C   「절차 대조」 표를 검사한다. 문제가 없으면 종료 코드 0, 있으면 1
+  python check.py <조서.xlsx> --area 4000C [--table <절차대조.md>]
+                                          표준조서 같은 엑셀 조서. 시트 이름 · 칸 글이 본문이고, 표는 「절차 대조」 시트나 --table md 에서 읽는다
 
 검사는 표의 꼴과 낱말만 본다. 절차가 이 회사에 맞는지, 해당 여부가 옳은지는 회계사가 본다.
-표준 라이브러리만 쓴다.
+표준 라이브러리만 쓴다. 엑셀 조서를 줄 때만 openpyxl 을 쓴다.
 """
 from __future__ import annotations
 
@@ -172,12 +174,40 @@ def check_table(text: str, defs: dict) -> list[str]:
     return out
 
 
+def xlsx_text(path: Path) -> str:
+    """엑셀 조서를 md 글로 바꾼다. 시트마다 「## 시트 이름」 제목과 칸 글을 「|」 로 이은 줄. 「절차 대조」 시트는 그 절이 된다.
+    0.4.3 까지는 md 만 읽어, 표준조서(xlsx)를 점검하려면 본문을 md 로 따로 옮겨 써야 했다(2026-11-29 도담 시험)."""
+    from openpyxl import load_workbook
+    wb = load_workbook(path, read_only=True, data_only=True)
+    out = []
+    for ws in wb.worksheets:
+        out.append(f"## {ws.title}")
+        for row in ws.iter_rows(values_only=True):
+            cells = ["" if v is None else str(v).replace("\n", " ").replace("|", "/") for v in row]
+            while cells and not cells[-1]:
+                cells.pop()
+            if any(cells):
+                out.append("| " + " | ".join(cells) + " |")
+        out.append("")
+    wb.close()
+    return "\n".join(out)
+
+
+def read_doc(file: str, table: str | None = None) -> str:
+    p = Path(file)
+    text = xlsx_text(p) if p.suffix.lower() in (".xlsx", ".xlsm") else p.read_text(encoding="utf-8")
+    if table:
+        text += "\n\n" + Path(table).read_text(encoding="utf-8")
+    return text
+
+
 def main(argv=None) -> int:
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="절차 대조 표 검사")
-    ap.add_argument("file", nargs="?", help="조서 설계 · 초안 md")
+    ap.add_argument("file", nargs="?", help="조서 설계 · 초안 md 또는 엑셀 조서(xlsx)")
+    ap.add_argument("--table", help="엑셀 조서에 「절차 대조」 시트가 없을 때 그 표를 쓴 md")
     ap.add_argument("--area", help="영역 조서번호(예: 4000C)")
     ap.add_argument("--list", metavar="AREA", help="영역 절차 목록을 보인다")
     a = ap.parse_args(argv)
@@ -196,7 +226,7 @@ def main(argv=None) -> int:
     if not a.file or not a.area:
         ap.error("파일과 --area 를 줍니다")
     d = load(a.area)
-    problems = check(Path(a.file).read_text(encoding="utf-8"), d)
+    problems = check(read_doc(a.file, a.table), d)
     if problems:
         print(f"문제 {len(problems)}개 ({d['area']} 절차 {len(d['procedures'])}개 가운데)")
         for x in problems:

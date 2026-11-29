@@ -1299,11 +1299,14 @@ def write_mail(d: Path, at: date | None = None) -> Path | None:
     docs = _idx(d, "문서목록.json")
     case = _idx(d, "감사건.json")
     miss = docs.get("missing", [])
-    if not miss:
+    if not miss and not extra_items(d):
         return None
     at = at or date.today()
     fy = case["fiscal_year_end"]
     name = case["company"]["name"]
+    miss = miss + [x for x in extra_items(d) if x["item"] not in {m["item"] for m in miss}]
+    # 문서목록의 빠진 자료는 실행마다 순서가 바뀐다. 순서만 다른 같은 내용으로 같은 날 「_2」 판이 생겼다(2026-11-29 도담 시험)
+    miss = sorted(miss, key=lambda m: (str(m.get("workpaper") or ""), m["item"]))
     new = [m for m in miss if not m.get("requested_at")]
     again = [m for m in miss if m.get("requested_at")]
     # 제목 · 첫 문장은 감사 폴더 이름(「2025 기말감사」 · 「2026 중간감사」)을 따른다. 중간감사 폴더에 「기말감사」 · 「결산」 이 나갔다(2026-10-19)
@@ -1330,7 +1333,7 @@ def write_mail(d: Path, at: date | None = None) -> Path | None:
                 lines.append(f"   - {x}")
         lines.append("")
     lines += ["자료 준비에 시간이 걸리는 항목은 예정일을 알려 주시면 일정에 반영하겠습니다.", "감사합니다.", "",
-              "감사인 드림", "", f"(감사 폴더 _색인/문서목록.json 의 빠진 자료 {len(miss)}건으로 만든 초안, {at.isoformat()})"]
+              "감사인 드림", "", f"(감사 폴더 _색인/문서목록.json 의 빠진 자료와 {EXTRA} 의 더 요청할 자료 {len(miss)}건으로 만든 초안, {at.isoformat()})"]
     # 스태프 배정이 있으면 자료를 받을 담당자별로 번호를 묶어 둔다(2026-10-12). 감사반이 보는 구역이라 보내기 전에 지운다
     from . import assign as _assign
 
@@ -1350,6 +1353,33 @@ def write_mail(d: Path, at: date | None = None) -> Path | None:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8")
     return p
+
+
+EXTRA = "_작업/추가요청.json"   # 조서를 쓰다 모자란 자료. 문서목록은 엔진이 다시 쓰므로 따로 둔다(2026-11-29)
+
+
+def extra_items(d: Path) -> list[dict]:
+    p = Path(d) / EXTRA
+    try:
+        v = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
+    except (OSError, ValueError):
+        v = []
+    return [x for x in v if isinstance(x, dict) and x.get("item")]
+
+
+def add_extra(d: Path, items: list[str], workpaper: str | None = None, drop: list[str] | None = None) -> list[dict]:
+    """더 요청할 자료를 더하거나(items) 받은 것을 뺀다(drop). 같은 글은 한 번만 둔다. 남은 목록을 돌려준다."""
+    cur = [x for x in extra_items(d) if x["item"] not in set(drop or [])]
+    have = {x["item"] for x in cur}
+    for it in items:
+        it = it.strip()
+        if it and it not in have:
+            cur.append({"item": it, "issue": None, "requested_at": None, "workpaper": workpaper, "added_at": date.today().isoformat()})
+            have.add(it)
+    p = Path(d) / EXTRA
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+    return cur
 
 
 MAIL_RE = re.compile(r"^" + re.escape(MAIL_PREFIX) + r"(\d{4}-\d{2}-\d{2})(?:_(\d+))?\.txt$")
@@ -1393,6 +1423,13 @@ def mark_requested(d: Path, at: str, now: str | None = None) -> int:
             m["requested_at"] = at
             n += 1
     folder._write(d / "_색인" / "문서목록.json", docs)
+    ex = extra_items(d)
+    if any(not x.get("requested_at") for x in ex):
+        for x in ex:
+            if not x.get("requested_at"):
+                x["requested_at"] = at
+                n += 1
+        (d / EXTRA).write_text(json.dumps(ex, ensure_ascii=False, indent=1), encoding="utf-8")
     case = _idx(d, "감사건.json")
     case["log"].insert(0, {"at": now or _now(), "who": "시작 자료", "what": f"요청 메일을 {at} 에 보냈다고 빠진 자료 {n}건에 적었습니다",
                            "wrote": ["_색인/문서목록.json"]})

@@ -6,7 +6,8 @@
     python run.py text  <PDF>                PDF 쪽마다 글자를 보인다(AI 가 판독 필요 항목을 읽을 때). 스캔본은 start 가 남긴 OCR 저장본을 「OCR 판독(확인 전)」 으로
     python run.py apply <감사 폴더> <patch.json>   AI · 사람 판독(전기 감사인 · 의견 · 강조사항 · 업종)을 넣는다. 숫자는 넣지 못한다
     python run.py next  <감사 폴더>          빠진 자료와 다음 할 일을 다시 정한다(자료가 더 들어온 뒤)
-    python run.py mail  <감사 폴더>          지금 빠진 자료로 요청 메일 초안을 다시 쓴다
+    python run.py mail  <감사 폴더> [--add "<자료>" ... --wp 4000C] [--drop "<자료>"]
+                                         지금 빠진 자료로 요청 메일 초안을 다시 쓴다. --add 는 조서를 쓰다 모자란 자료를 더한다(다음 메일에도 남는다)
     python run.py sent  <감사 폴더> 2026-01-21   메일을 보낸 날을 빠진 자료에 적는다(다음 요청은 「다시 요청」 으로 묶인다)
 
 받은자료는 <감사 폴더>/00 받은자료/ 아래 표준 폴더(전기 · 회사제시 · 분개장 · 명세서 · 세무신고 · 의사록 · 계약서 · 잔액증명 …)에 넣는다.
@@ -139,6 +140,9 @@ def _next(a) -> int:
 def _mail(a) -> int:
     from audit import start
 
+    if getattr(a, "add", None) or getattr(a, "drop", None):
+        left = start.add_extra(Path(a.dir), a.add or [], a.wp, a.drop or [])
+        print(f"더 요청할 자료 {len(left)}건({start.EXTRA})")
     p = start.write_mail(Path(a.dir))
     print(f"요청 메일 초안: {p}" if p else "빠진 자료가 없어 메일 초안을 만들지 않았습니다")
     return 0
@@ -176,6 +180,10 @@ def main(argv=None) -> int:
     for name, fn, h in (("next", _next, "빠진 자료와 다음 할 일"), ("mail", _mail, "요청 메일 초안 다시 쓰기")):
         p = sub.add_parser(name, help=h)
         p.add_argument("dir")
+        if name == "mail":
+            p.add_argument("--add", action="append", help="조서를 쓰다 모자란 자료(여러 번 줄 수 있다)")
+            p.add_argument("--wp", help="--add 자료를 쓸 조서 번호(예: 4000C)")
+            p.add_argument("--drop", action="append", help="받아서 더 요청하지 않을 자료(--add 로 넣은 글 그대로)")
         p.set_defaults(func=fn)
     t = sub.add_parser("sent", help="메일 보낸 날 적기")
     t.add_argument("dir")
