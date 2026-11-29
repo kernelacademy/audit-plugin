@@ -128,6 +128,17 @@ def _next(a) -> int:
 
     d = Path(a.dir)
     folder.scan(d, quiet_log=True)
+    if not getattr(a, "no_ocr", False):
+        # 새로 들어온 스캔 PDF 에도 start 처럼 OCR 저장본을 만든다. 저장본이 있는 것은 다시 돌리지 않는다
+        # (2026-11-29 도담: 2회차 스캔본 두 건이 저장본 없이 남아 text 로 읽지 못했다)
+        from audit import index, ocr
+        docs = json.loads((d / "_색인" / "문서목록.json").read_text(encoding="utf-8"))
+        scans, _ = index.no_text_pdfs(d, docs)
+        rep = ocr.ensure(d, docs, pdfs=scans)
+        if rep["made"]:
+            print(f"OCR 저장본을 새로 만든 스캔 PDF {len(rep['made'])}건(판독은 확인 전): " + ", ".join(Path(x).name for x in rep["made"][:5]))
+        if rep["warning"]:
+            print(f"알림: {rep['warning']}")
     r = director.run(d)
     print(f"단계 {r['stage']} · 빠진 자료 {len(r['missing'])}건")
     for m in r["missing"]:
@@ -180,6 +191,8 @@ def main(argv=None) -> int:
     for name, fn, h in (("next", _next, "빠진 자료와 다음 할 일"), ("mail", _mail, "요청 메일 초안 다시 쓰기")):
         p = sub.add_parser(name, help=h)
         p.add_argument("dir")
+        if name == "next":
+            p.add_argument("--no-ocr", action="store_true", help="새 스캔 PDF 에 kordoc OCR 을 돌리지 않는다")
         if name == "mail":
             p.add_argument("--add", action="append", help="조서를 쓰다 모자란 자료(여러 번 줄 수 있다). 「4000P: 자료」 처럼 조서 번호를 앞에 붙이면 자료마다 조서를 적는다")
             p.add_argument("--wp", help="--add 자료를 쓸 조서 번호(예: 4000C)")
