@@ -1407,7 +1407,9 @@ def extra_items(d: Path) -> list[dict]:
 
 def add_extra(d: Path, items: list[str], workpaper: str | None = None, drop: list[str] | None = None) -> list[dict]:
     """더 요청할 자료를 더하거나(items) 받은 것을 뺀다(drop). 같은 글은 한 번만 둔다. 남은 목록을 돌려준다."""
-    cur = [x for x in extra_items(d) if x["item"] not in set(drop or [])]
+    # --drop 도 --add 와 같은 「4000P: 자료」 꼴로 줄 수 있다. 0.33.3 까지는 앞머리를 떼지 않아 아무것도 빠지지 않았다(2026-11-29 도담)
+    gone = {re.sub(r"^\d{4}[A-Z]*(?:-[0-9A-Za-z가-힣]+)?\s*[:：]\s*", "", x.strip()) for x in (drop or [])}
+    cur = [x for x in extra_items(d) if x["item"] not in gone]
     have = {x["item"] for x in cur}
     for it in items:
         it, wp_ = it.strip(), workpaper
