@@ -89,7 +89,18 @@ def _tail(text: str, end: int) -> str:
     return (t[:m.start()] if m else t).strip()
 
 
-def check_citations(text: str) -> list[str]:
+def listed_refs(defs: dict | None) -> set[tuple[str, str]]:
+    """절차 목록이 근거로 든 기준서 번호 {("audit", "330"), ("kgaap", "6")}. 목록 자신의 근거는 인용 문제로 내지 않는다."""
+    out = set()
+    for p in (defs or {}).get("procedures", []):
+        for r in p.get("refs") or []:
+            cite = r.get("cite", "")
+            out |= {("audit", m) for m in re.findall(r"감사기준서\s*(\d{3,4})", cite)}
+            out |= {("kgaap", m) for m in re.findall(r"제\s*(\d+)\s*장", cite)}
+    return out
+
+
+def check_citations(text: str, allowed: set | None = None) -> list[str]:
     """글 전체에서 「제N장」 · 「감사기준서 NNN」 을 찾아, 없는 번호와 뒤에 붙인 이름이 다른 기준서의 것인 곳을 낸다.
 
     번호 뒤에 이름을 붙이지 않았거나 문단 번호가 이어지면 보지 않는다. 문단 내용이 맞는지도 보지 않는다."""
@@ -113,6 +124,10 @@ def check_citations(text: str) -> list[str]:
                 other = next(((n, v) for n, v in stds.items() if n != no and any(tail.startswith(k) for k in v["keys"])), None) if named else None
                 what = tail
                 if not other:
+                    if (dom, no) in (allowed or set()):
+                        # 절차 목록이 그 절차의 근거로 든 번호다. 같은 줄 절차 칸의 낱말(「외부조회」)이 다른 기준서 이름과 같아도
+                        # 오류가 아니다(2026-11-29 도담: 「외부조회」 줄의 감사기준서 330 문단 19 를 505 쪽이라고 냈다)
+                        continue
                     # 표의 줄에서 이름 칸과 번호 칸이 따로 있을 때: 같은 줄의 칸이 다른 기준서 이름과 같으면 본다
                     line = body[body.rfind("\n", 0, m.start()) + 1:(body.find("\n", m.end()) + 1 or len(body) + 1) - 1]
                     cells = [c.strip() for c in line.split("|")] if "|" in line else []
@@ -130,7 +145,7 @@ def check_citations(text: str) -> list[str]:
 
 
 def check(text: str, defs: dict) -> list[str]:
-    return check_table(text, defs) + check_citations(text)
+    return check_table(text, defs) + check_citations(text, listed_refs(defs))
 
 
 def check_table(text: str, defs: dict) -> list[str]:

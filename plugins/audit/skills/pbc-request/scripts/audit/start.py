@@ -558,7 +558,7 @@ def top_parties(d: Path, fy: date, n: int = 10) -> dict:
 # ---------------------------------------------------------------- 당기 회사제시와 전기 비교
 def _credit(code: int) -> bool:
     """더존 계정 대역에서 대변 성격(부채 · 자본 · 매출 · 영업외수익)."""
-    return 251 <= code <= 430 or 901 <= code <= 950
+    return 251 <= code <= 430 or 901 <= code <= 930   # 931 부터 영업외비용(이자비용 · 외환차손). 950 까지 보아 부호가 뒤집혔다(2026-11-29)
 
 
 def current_statement(d: Path) -> dict:
@@ -1349,10 +1349,40 @@ def write_mail(d: Path, at: date | None = None) -> Path | None:
     last = latest_mail(d, at)
     if last and last.read_text(encoding="utf-8") == text:
         return last                     # 같은 날 같은 내용이면 판을 늘리지 않는다
-    p = mail_path(d, at)
+    # 같은 날 앞 판을 회계사가 고치지 않았으면(엔진이 쓴 그대로) 그 판을 고쳐 쓴다. 고친 판만 남기고 새 판을 연다.
+    # 0.33.0 은 mail --add 를 부를 때마다 새 판을 열어 같은 날 초안이 12판이 됐다(2026-11-29 도담 시험)
+    marks = _mail_marks(d)
+    if last and marks.get(last.name) == _text_sha(last.read_text(encoding="utf-8")):
+        p = last
+    else:
+        p = mail_path(d, at)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8")
+    marks[p.name] = _text_sha(text)
+    _save_mail_marks(d, marks)
     return p
+
+
+MAIL_MARKS = "_작업/메일판.json"   # 엔진이 쓴 요청 메일 초안의 지문. 회계사가 고쳤는지 가린다
+
+
+def _text_sha(t: str) -> str:
+    return hashlib.sha256(t.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def _mail_marks(d: Path) -> dict:
+    q = Path(d) / MAIL_MARKS
+    try:
+        v = json.loads(q.read_text(encoding="utf-8")) if q.is_file() else {}
+    except (OSError, ValueError):
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def _save_mail_marks(d: Path, marks: dict) -> None:
+    q = Path(d) / MAIL_MARKS
+    q.parent.mkdir(parents=True, exist_ok=True)
+    q.write_text(json.dumps(marks, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 EXTRA = "_작업/추가요청.json"   # 조서를 쓰다 모자란 자료. 문서목록은 엔진이 다시 쓰므로 따로 둔다(2026-11-29)
@@ -1372,9 +1402,12 @@ def add_extra(d: Path, items: list[str], workpaper: str | None = None, drop: lis
     cur = [x for x in extra_items(d) if x["item"] not in set(drop or [])]
     have = {x["item"] for x in cur}
     for it in items:
-        it = it.strip()
+        it, wp_ = it.strip(), workpaper
+        m = re.match(r"^(\d{4}[A-Z]*(?:-[0-9A-Za-z가-힣]+)?)\s*[:：]\s*(.+)$", it)
+        if m:                           # 「4000P: 12월 매출 증빙」 처럼 조서 번호를 앞에 붙이면 자료마다 조서를 달리 적는다
+            wp_, it = m.group(1), m.group(2).strip()
         if it and it not in have:
-            cur.append({"item": it, "issue": None, "requested_at": None, "workpaper": workpaper, "added_at": date.today().isoformat()})
+            cur.append({"item": it, "issue": None, "requested_at": None, "workpaper": wp_, "added_at": date.today().isoformat()})
             have.add(it)
     p = Path(d) / EXTRA
     p.parent.mkdir(parents=True, exist_ok=True)

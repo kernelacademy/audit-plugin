@@ -181,7 +181,7 @@ def main(argv=None) -> int:
         p = sub.add_parser(name, help=h)
         p.add_argument("dir")
         if name == "mail":
-            p.add_argument("--add", action="append", help="조서를 쓰다 모자란 자료(여러 번 줄 수 있다)")
+            p.add_argument("--add", action="append", help="조서를 쓰다 모자란 자료(여러 번 줄 수 있다). 「4000P: 자료」 처럼 조서 번호를 앞에 붙이면 자료마다 조서를 적는다")
             p.add_argument("--wp", help="--add 자료를 쓸 조서 번호(예: 4000C)")
             p.add_argument("--drop", action="append", help="받아서 더 요청하지 않을 자료(--add 로 넣은 글 그대로)")
         p.set_defaults(func=fn)
