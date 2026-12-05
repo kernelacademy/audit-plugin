@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -171,10 +172,21 @@ def make_root(root) -> list[str]:
     return written
 
 
+PRIOR_FILE = "_기록/작년감사폴더.txt"   # 2026-12-05 대표: 옮기기는 사람이 한다. 에이전트는 어느 폴더에서 가져올지만 안다
+PRIOR_TODO = "(회계사가 적는다. 작년 조서 · 감사보고서 · 요청 목록이 있는 기존 폴더)"
+
+
+def prior_dir(case):
+    f = Path(case) / PRIOR_FILE
+    t = f.read_text(encoding="utf-8").strip() if f.is_file() else ""
+    return Path(t) if t else None
+
+
 def case_settings(case, root) -> dict:
     case = Path(case).resolve()
     ctx = Path(root).resolve() / CONTEXT_DIR
-    return {
+    prior = prior_dir(case)
+    st = {
         "permissions": {
             "defaultMode": "acceptEdits",
             # 영구조서는 회사 폴더 옆(<회사>/영구조서)에 있어 작업 폴더에 들지 않는다. 읽을 수 있게 더한다
@@ -190,16 +202,30 @@ def case_settings(case, root) -> dict:
         "env": {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
         **hook_settings(),
     }
+    if prior is not None:   # 작년 감사 폴더는 읽기만. 옮기는 것은 회계사
+        st["permissions"]["allow"].append(f"Read({to_rule_path(prior)}/**)")
+        st["permissions"]["deny"] += [f"Edit({to_rule_path(prior)}/**)", f"Write({to_rule_path(prior)}/**)"]
+    return st
 
 
-def case_claude_md(company: str, fy_end: str) -> str:
+def case_claude_md(company: str, fy_end: str, prior=None) -> str:
     head = "@../../CLAUDE.md\n\n" if IMPORT_ROOT_MD else ""
     return f"""{head}# {company} {fy_end[:4]} 기말감사
 
 - 결산일: {fy_end}
+- 작년 감사 폴더: {prior or PRIOR_TODO}
 - 업종: (회계사가 적는다)
 - 작년 감사 이슈: (`00 받은자료/전기/` 의 전기조서를 읽고 에이전트가 초안을 쓰고 회계사가 고친다)
 - 회사 담당자와 연락 방식: (회계사가 적는다)
+
+## 작년 자료
+
+작년 자료를 옮기는 일은 회계사가 한다. 에이전트는 파일을 옮기거나 복사하지 않는다.
+
+- 작년 감사 폴더는 위 줄의 폴더다. 읽기만 한다. 폴더를 바꾸려면 새회사를 그 폴더와 함께 다시 돌린다(권한 파일의 읽기 허용도 그때 바뀐다).
+- 넣을 곳: 전기 감사보고서 · 전기 정산표(WTB) · 전기 조서 · 작년 요청 목록은 `00 받은자료/전기/`. 작년 요청 목록은 파일 이름에 「요청」 을 넣는다.
+- `00 받은자료/전기/` 가 비었거나 위 넷 가운데 빠진 것이 있으면, 작년 감사 폴더를 훑어 넣을 파일을 「원래 경로 → 넣을 곳」 표로 보이고 회계사에게 복사를 부탁한다. 작년 감사 폴더가 비어 있으면 그 경로부터 묻는다.
+- 작년 감사 폴더에 다른 회사 이름이 든 파일이 있으면 표에 넣지 않고 따로 적는다.
 
 ## 인차지
 
@@ -237,7 +263,7 @@ def company_claude_md(company: str) -> str:
 """
 
 
-def new_case(root, company: str, fy_end: str, pbc_script) -> dict:
+def new_case(root, company: str, fy_end: str, pbc_script, prior=None) -> dict:
     root = Path(root).resolve()
     case = root / company / f"{fy_end[:4]} 기말감사"
     if not (case / CASE_MARK).is_file():
@@ -248,16 +274,33 @@ def new_case(root, company: str, fy_end: str, pbc_script) -> dict:
             raise RuntimeError(f"PBC요청자료 new 가 실패했습니다: {(r.stderr or r.stdout).strip()}")
     for d in ("_기록", "_작업/메일"):
         (case / d).mkdir(parents=True, exist_ok=True)
+    warn = []
+    if prior:
+        prior = Path(prior).resolve()
+        if not prior.is_dir():
+            warn.append(f"작년 감사 폴더가 없습니다: {prior}. 경로만 적어 둡니다")
+        (case / PRIOR_FILE).write_text(str(prior), encoding="utf-8")
+        md = case / "CLAUDE.md"   # 폴더를 주고 다시 돌리면 그 줄만 바꾼다
+        if md.is_file():
+            t = md.read_text(encoding="utf-8")
+            t2 = re.sub(r"(?m)^- 작년 감사 폴더: .*$", lambda _m: f"- 작년 감사 폴더: {prior}", t, count=1)
+            if t2 != t:
+                md.write_text(t2, encoding="utf-8")
     written = [str(_write_settings(case, root))]
     mcp = write_mcp(case)
     if mcp:
         written.append(str(mcp))
-    for p, text in ((case / "CLAUDE.md", case_claude_md(company, fy_end)), (case / MEMO, MEMO_TEMPLATE),
+    for p, text in ((case / "CLAUDE.md", case_claude_md(company, fy_end, prior)), (case / MEMO, MEMO_TEMPLATE),
                     (case.parent / "CLAUDE.md", company_claude_md(company))):
         if not p.exists():
             p.write_text(text, encoding="utf-8")
             written.append(str(p))
-    return {"case": str(case), "written": written}
+    out = {"case": str(case), "written": written}
+    if prior:
+        out["작년 감사 폴더"] = str(prior)
+    if warn:
+        out["주의"] = warn
+    return out
 
 
 def repair_settings(root) -> list[str]:

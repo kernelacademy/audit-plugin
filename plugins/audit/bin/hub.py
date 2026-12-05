@@ -68,8 +68,11 @@ def next_after_setup(root: Path) -> str:
     return "다음  회사 일은 회사 폴더에서 새 세션을 열어 합니다: " + " · ".join(str(c) for c in cases)
 
 
-def next_after_newcase(case: Path) -> str:
-    return (f"Claude 앱 Code 탭에서 {case} 로 새 세션을 열고 폴더 신뢰를 승인합니다. "
+def next_after_newcase(case: Path, prior=None) -> str:
+    first = (f"작년 감사 폴더({prior})에서 전기 감사보고서 · 정산표 · 조서 · 작년 요청 목록을 00 받은자료/전기 로 복사합니다. "
+             "무엇을 옮길지 모르면 그 세션에서 「작년 자료 뭐 옮겨야 돼」 라고 하면 표로 알려 줍니다. " if prior else
+             "작년 감사 폴더가 있으면 그 회사 CLAUDE.md 의 「작년 감사 폴더」 줄에 경로를 적습니다. ")
+    return (f"Claude 앱 Code 탭에서 {case} 로 새 세션을 열고 폴더 신뢰를 승인합니다. " + first +
             "받은자료는 00 받은자료 아래에 넣습니다(전기 감사보고서 · 전기조서는 전기, 회사제시 시산표 · 재무제표는 회사제시, 분개장은 분개장). "
             "넣은 뒤 그 세션에서 「요청자료 만들어줘」 라고 합니다")
 
@@ -83,6 +86,7 @@ def main(argv=None) -> int:
     n.add_argument("--root")
     n.add_argument("--company", required=True)
     n.add_argument("--fy-end", required=True)
+    n.add_argument("--prior", help="작년 감사 폴더(읽기만 한다. 옮기는 것은 회계사)")
     n.add_argument("--pbc", default=str(PBC))
     t = sub.add_parser("status")
     t.add_argument("--root")
@@ -157,8 +161,8 @@ def main(argv=None) -> int:
         print(f"감사 루트를 찾지 못했습니다. --root 로 주거나 {say('설치')} 를 먼저 돌려 주십시오")
         return 2
     if args.cmd == "newcase":
-        r = new_case(root, args.company, args.fy_end, args.pbc)
-        r["다음"] = next_after_newcase(Path(r["case"]))
+        r = new_case(root, args.company, args.fy_end, args.pbc, args.prior)
+        r["다음"] = next_after_newcase(Path(r["case"]), r.get("작년 감사 폴더"))
         print(json.dumps(r, ensure_ascii=False, indent=1))
     elif args.cmd == "status" and args.set_url:
         try:
