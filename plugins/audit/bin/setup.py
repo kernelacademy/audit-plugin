@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import shutil
 from pathlib import Path
 
 from config import IMPORT_ROOT_MD
@@ -12,6 +13,12 @@ from paths import CASE_MARK, CONTEXT_DIR, MEMO, ROOT_MARK, as_plugin, base_dir, 
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]  # bin 의 부모가 플러그인 폴더
 MANAGER_DIR = "_감사매니저"
+GUIDE_SRC = PLUGIN_ROOT / "assets" / "맥락" / "조서가이드.md"
+# 한공회 감사조서서식 2026(일반기업) 원본. 12-05 대표 지시로 플러그인에 싣는다. 사무소가 바꾼 파일은 덮지 않는다
+KICPA_SRC = PLUGIN_ROOT / "assets" / "맥락" / "한공회서식"
+# 0.4.18 까지 루트 CLAUDE.md 에 쓰던 전기조서 줄(12-05 대표: 전기조서는 회사마다, _맥락 에 둘 것이 아니다). 다시 설치하면 바꾼다
+OLD_ROOT_CTX = '- 조서 가이드: `_맥락/조서가이드/`. 조서 번호와 양식은 여기를 따른다.\n- 전기조서: `_맥락/전기조서/<회사>/`.\n'
+NEW_ROOT_CTX = '- 조서 가이드: `_맥락/조서가이드/조서가이드.md`. 조서 번호와 양식은 여기를 따른다. 자료를 어디에 두는지도 이 파일 0절에 있다.\n- 한공회 감사조서서식: `_맥락/한공회서식/`(2026 일반기업 원본, 설치 때 깔린다). 점검 항목과 시트 꼴을 볼 때 연다.\n- 전기조서: 회사마다 그 회사 폴더 `00 받은자료/전기/` 에 있다. `_맥락` 에 두지 않는다. 쓰는 법은 조서 가이드 0절.\n'
 
 ROOT_CLAUDE_MD = """# 감사 사무소 규칙
 
@@ -19,8 +26,9 @@ ROOT_CLAUDE_MD = """# 감사 사무소 규칙
 
 ## 사무소 맥락
 
-- 조서 가이드: `_맥락/조서가이드/`. 조서 번호와 양식은 여기를 따른다.
-- 전기조서: `_맥락/전기조서/<회사>/`.
+- 조서 가이드: `_맥락/조서가이드/조서가이드.md`. 조서 번호와 양식은 여기를 따른다. 자료를 어디에 두는지도 이 파일 0절에 있다.
+- 한공회 감사조서서식: `_맥락/한공회서식/`(2026 일반기업 원본, 설치 때 깔린다). 점검 항목과 시트 꼴을 볼 때 연다.
+- 전기조서: 회사마다 그 회사 폴더 `00 받은자료/전기/` 에 있다. `_맥락` 에 두지 않는다. 쓰는 법은 조서 가이드 0절.
 - 기준서 · 질의회신 · 감리지적사례는 회계위키 MCP 로 찾는다. 찾는 법은 `_맥락/회계위키_찾는법.md`.
 
 ## 지킬 것
@@ -132,7 +140,7 @@ def write_root_settings(root) -> Path | None:
 
 def make_root(root) -> list[str]:
     root = Path(root).resolve()
-    for d in ("조서가이드", "전기조서"):
+    for d in ("조서가이드", "한공회서식"):
         (root / CONTEXT_DIR / d).mkdir(parents=True, exist_ok=True)
     (root / MANAGER_DIR).mkdir(exist_ok=True)       # 감사매니저 에이전트의 브리핑 · 기록(2026-11-27, 법인세 _법인세실장 과 같은 꼴)
     files = {ROOT_MARK: '{"format_version": 1}\n', "CLAUDE.md": ROOT_CLAUDE_MD,
@@ -143,6 +151,23 @@ def make_root(root) -> list[str]:
         if not p.exists():
             p.write_text(text, encoding="utf-8")
             written.append(str(p))
+    # 조서 가이드는 플러그인 판이 정본이라 설치할 때마다 새로 쓴다(사무소 규칙은 같은 폴더 다른 파일에)
+    guide = root / CONTEXT_DIR / "조서가이드" / "조서가이드.md"
+    text = GUIDE_SRC.read_text(encoding="utf-8")
+    if not guide.exists() or guide.read_text(encoding="utf-8") != text:
+        guide.write_text(text, encoding="utf-8")
+        written.append(str(guide))
+    kicpa = root / CONTEXT_DIR / "한공회서식"
+    for f in sorted(KICPA_SRC.glob("감사조서서식_*")):
+        dst = kicpa / f.name
+        if not dst.exists():
+            shutil.copyfile(f, dst)
+            written.append(str(dst))
+    md = root / "CLAUDE.md"
+    cur = md.read_text(encoding="utf-8")
+    if OLD_ROOT_CTX in cur:
+        md.write_text(cur.replace(OLD_ROOT_CTX, NEW_ROOT_CTX), encoding="utf-8")
+        written.append(str(md))
     return written
 
 
@@ -173,7 +198,7 @@ def case_claude_md(company: str, fy_end: str) -> str:
 
 - 결산일: {fy_end}
 - 업종: (회계사가 적는다)
-- 작년 감사 이슈: (전기조서를 읽고 에이전트가 초안을 쓰고 회계사가 고친다)
+- 작년 감사 이슈: (`00 받은자료/전기/` 의 전기조서를 읽고 에이전트가 초안을 쓰고 회계사가 고친다)
 - 회사 담당자와 연락 방식: (회계사가 적는다)
 
 ## 인차지
