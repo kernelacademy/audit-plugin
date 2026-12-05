@@ -223,6 +223,20 @@ def _write_settings(case: Path, root) -> Path:
     return s
 
 
+def company_claude_md(company: str) -> str:
+    """회사 폴더(연도 폴더 한 단계 위) 안내. 2026-12-05 시나리오 9단계: 여기서 세션을 열면 권한 · 훅이 걸리지 않는데
+    연도 폴더로 다시 열라는 안내가 없었다."""
+    return f"""# {company}
+
+이 폴더는 회사 폴더다. 감사 건은 연도 폴더(`<연도> 기말감사`)마다 있고 권한 파일 · 훅 · 진행메모도 그 안에 있다.
+
+아래는 세션을 이 회사 폴더 자체에서 열었을 때만 따른다. 연도 폴더 안에서 열린 세션이면 이 파일은 따르지 않는다(Claude 가 위쪽 폴더의 CLAUDE.md 도 함께 읽기 때문이다).
+
+- 상태 질문은 연도 폴더의 `진행메모.md` 를 읽어 답한다.
+- 받은자료 읽기 · 요청자료 · 수령확인 · 정산표 · 조서 초안은 하지 않는다. 답 끝에 「이 작업은 `<연도> 기말감사` 폴더를 Code 탭에서 열어 하십시오(이 폴더에서는 받은자료 쓰기 막기가 걸리지 않습니다)」 를 실제 폴더 경로로 한 줄 적는다.
+"""
+
+
 def new_case(root, company: str, fy_end: str, pbc_script) -> dict:
     root = Path(root).resolve()
     case = root / company / f"{fy_end[:4]} 기말감사"
@@ -238,8 +252,8 @@ def new_case(root, company: str, fy_end: str, pbc_script) -> dict:
     mcp = write_mcp(case)
     if mcp:
         written.append(str(mcp))
-    for name, text in (("CLAUDE.md", case_claude_md(company, fy_end)), (MEMO, MEMO_TEMPLATE)):
-        p = case / name
+    for p, text in ((case / "CLAUDE.md", case_claude_md(company, fy_end)), (case / MEMO, MEMO_TEMPLATE),
+                    (case.parent / "CLAUDE.md", company_claude_md(company))):
         if not p.exists():
             p.write_text(text, encoding="utf-8")
             written.append(str(p))

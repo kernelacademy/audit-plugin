@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from board import summary, write_board  # noqa: E402
 from checks import run_checks  # noqa: E402
 from facts import last_mark, mark_received, new_received  # noqa: E402
-from paths import base_dir, find_case, find_root, say, skill_dir  # noqa: E402
+from paths import base_dir, find_case, find_root, list_cases, say, skill_dir  # noqa: E402
 from setup import make_root, new_case, repair_settings  # noqa: E402
 from status import get_publish_url, set_publish_url, write_publish, write_status  # noqa: E402
 from team import get_team_url, set_team_url, write_team_publish  # noqa: E402
@@ -44,6 +44,34 @@ def _bad_date(value: str) -> bool:
     except ValueError:
         return True
     return False
+
+
+def default_root(cwd: Path) -> Path:
+    """감사 루트를 따로 주지 않았고 위쪽에도 없을 때. 회계사가 세션을 연 폴더를 감사 루트로 쓴다(12-05 시나리오 시험:
+    빈 「감사실습」 폴더에서 /audit:설치 를 보내면 위쪽 폴더를 셸로 뒤지다 막히고 폴더를 되물었다).
+    사용자 폴더 자체 · 플러그인 폴더 · .claude 아래에서 열었으면 사용자 폴더 아래 「감사」 를 쓴다."""
+    cwd = Path(cwd).resolve()
+    home = Path.home().resolve()
+    plug = base_dir().resolve()
+    if cwd == home or cwd in home.parents or cwd == plug or plug in cwd.parents or ".claude" in cwd.parts:
+        return home / "감사"
+    return cwd
+
+
+def next_after_setup(root: Path) -> str:
+    """설치 뒤 회계사가 할 다음 일. 명령 글이 아니라 출력으로 낸다(12-05 시나리오 시험)."""
+    cases = list_cases(root)
+    if not cases:
+        return (f"다음  {say('새회사')} <회사 이름> <결산일 YYYY-MM-DD> 로 첫 회사를 만듭니다. "
+                "전기 감사보고서 · 전기조서는 그 회사 <연도> 기말감사/00 받은자료/전기 에 넣습니다. "
+                "조서 가이드와 한공회 서식은 _맥락 에 깔려 있습니다")
+    return "다음  회사 일은 회사 폴더에서 새 세션을 열어 합니다: " + " · ".join(str(c) for c in cases)
+
+
+def next_after_newcase(case: Path) -> str:
+    return (f"Claude 앱 Code 탭에서 {case} 로 새 세션을 열고 폴더 신뢰를 승인합니다. "
+            "받은자료는 00 받은자료 아래에 넣습니다(전기 감사보고서 · 전기조서는 전기, 회사제시 시산표 · 재무제표는 회사제시, 분개장은 분개장). "
+            "넣은 뒤 그 세션에서 「요청자료 만들어줘」 라고 합니다")
 
 
 def main(argv=None) -> int:
@@ -116,17 +144,22 @@ def main(argv=None) -> int:
 
     root = Path(args.root).expanduser().resolve() if args.root else find_root(Path.cwd())
     if args.cmd == "setup":
-        root = root or Path.home() / "감사"
+        root = root or default_root(Path.cwd())
+        print(f"감사 루트  {root}")
         for w in make_root(root):
             print(f"만듦  {w}")
         for w in repair_settings(root):
             print(f"권한 파일  {w}")
-        return _print_checks(PLUGIN_ROOT, root)
+        code = _print_checks(PLUGIN_ROOT, root)
+        print(next_after_setup(root))
+        return code
     if root is None:
         print(f"감사 루트를 찾지 못했습니다. --root 로 주거나 {say('설치')} 를 먼저 돌려 주십시오")
         return 2
     if args.cmd == "newcase":
-        print(json.dumps(new_case(root, args.company, args.fy_end, args.pbc), ensure_ascii=False, indent=1))
+        r = new_case(root, args.company, args.fy_end, args.pbc)
+        r["다음"] = next_after_newcase(Path(r["case"]))
+        print(json.dumps(r, ensure_ascii=False, indent=1))
     elif args.cmd == "status" and args.set_url:
         try:
             set_publish_url(root, args.set_url)

@@ -180,10 +180,20 @@ def _decide(memo_open: list[str], acts: list[dict]) -> list[str]:
     return out
 
 
-def _status(stage_now: int, days_left: int | None, missing: int, decide: int) -> tuple[str, str]:
-    """(상태, 까닭). 위험 · 주의 · 계획대로 · 끝. 상수는 이 파일 위쪽(확인 전 기본값)."""
+def _status(stage_now: int, days_left: int | None, missing: int, decide: int,
+            due_default: bool = False) -> tuple[str, str]:
+    """(상태, 까닭). 위험 · 주의 · 계획대로 · 끝. 상수는 이 파일 위쪽(확인 전 기본값).
+    목표일을 정하지 않아 기본값(결산일 + 80일)이 이미 지났으면 위험으로 보지 않고 목표일을 정해 달라고 한다
+    (지난 연도 실습 자료나 늦게 맡은 건이 모두 위험으로 뜨던 것, 2026-12-05 시나리오 11단계)."""
     if stage_now >= len(STAGES):
         return "끝", "보관까지 마침"
+    if due_default and days_left is not None and days_left < 0:
+        why = ["보고서 목표일을 정해 주세요(기본값 결산일 + 80일이 지났음)"]
+        if missing:
+            why.append(f"빠진 자료 {missing}건")
+        if decide:
+            why.append(f"정해 주실 것 {decide}건")
+        return "주의", " · ".join(why)
     if days_left is not None and days_left < 0:
         return "위험", f"보고서 목표일 지남 {-days_left}일({STAGES[stage_now][0]} 단계)"
     if days_left is not None and days_left <= SOON_DAYS and stage_now <= 1:
@@ -218,7 +228,7 @@ def collect(root, today: str | None = None) -> dict:
         except ValueError:
             days_left = None
         decide = _decide(opened, acts)
-        status, reason = _status(now, days_left, len(missing), len(decide))
+        status, reason = _status(now, days_left, len(missing), len(decide), due_default)
         nxt = next((x for x in opened if "회계사" not in x), "") or next(
             (a["title"] for a in acts if a.get("who") != "회계사"), "") or (
             f"{STAGES[now][1]} 만들기" if now < len(STAGES) else "")
