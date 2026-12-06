@@ -35,6 +35,11 @@ def blocked(cmd: str) -> bool:
         if not m or not TARGET.search(part):
             continue
         tool = m.group(1).lower()
+        # 파일 이름 목록(ls · find · dir)을 head · tail 로 자르는 것은 내용이 아니다(12-07 시나리오 6차 5단계)
+        segs = [s.strip() for s in re.split(r"(?<!\|)\|(?!\|)", part)]
+        if (len(segs) > 1 and re.match(r"(ls|find|dir|tree|get-childitem|gci)(?![\w-])", segs[0], re.I) and not READERS.search(segs[0])
+                and all(re.match(r"(head|tail|sort|wc|select-object)(?![\w-])", s, re.I) for s in segs[1:])):
+            continue
         if re.search(r"(?<![<2&])>\s*[^&\s]", part):       # 출력을 파일로 돌림
             continue
         if tool in ("grep", "rg", "findstr") and COUNT_ONLY.search(part[m.end():]):

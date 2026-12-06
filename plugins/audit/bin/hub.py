@@ -1,4 +1,4 @@
-"""감사에이전트 명령줄: setup · newcase · status · team · board · changes · mark · check."""
+"""감사에이전트 명령줄: setup · newcase · next · status · team · board · changes · mark · check · pm."""
 from __future__ import annotations
 
 import argparse
@@ -14,9 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from board import summary, write_board  # noqa: E402
 from checks import run_checks  # noqa: E402
 from facts import last_mark, mark_received, new_received  # noqa: E402
+from materiality import provisional_pm  # noqa: E402
+from nextstep import after_newcase, case_next_line, root_next_lines  # noqa: E402
 from paths import base_dir, find_case, find_root, list_cases, say, skill_dir  # noqa: E402
 from setup import make_root, new_case, repair_settings  # noqa: E402
-from status import get_publish_url, set_publish_url, write_publish, write_status  # noqa: E402
+from status import collect, get_publish_url, set_publish_url, write_publish, write_status  # noqa: E402
 from team import get_team_url, set_team_url, write_team_publish  # noqa: E402
 
 PLUGIN_ROOT = base_dir()
@@ -26,9 +28,12 @@ BAD_NAME_CHARS = set('<>:"/|?*') | {chr(92)}
 
 def _print_checks(plugin_root: Path, root) -> int:
     results = run_checks(plugin_root, root)
+    word = {True: "통과", False: "실패", None: "확인 전"}
     for ok, name, detail in results:
-        print(f"{'통과' if ok else '실패'}  {name}  {detail}".rstrip())
-    return 0 if all(ok for ok, _, _ in results) else 1
+        print(f"{word[ok]}  {name}  {detail}".rstrip())
+    n = [sum(1 for ok, _, _ in results if ok is v) for v in (True, False, None)]
+    print(f"점검  통과 {n[0]} · 실패 {n[1]} · 확인 전 {n[2]}(실패로 세지 않습니다)")
+    return 0 if n[1] == 0 else 1
 
 
 def _bad_company(company: str) -> bool:
@@ -59,22 +64,11 @@ def default_root(cwd: Path) -> Path:
 
 
 def next_after_setup(root: Path) -> str:
-    """설치 뒤 회계사가 할 다음 일. 명령 글이 아니라 출력으로 낸다(12-05 시나리오 시험)."""
-    cases = list_cases(root)
-    if not cases:
-        return (f"다음  {say('새회사')} <회사 이름> <결산일 YYYY-MM-DD> 로 첫 회사를 만듭니다. "
-                "전기 감사보고서 · 전기조서는 그 회사 <연도> 기말감사/00 받은자료/전기 에 넣습니다. "
-                "조서 가이드와 한공회 서식은 _맥락 에 깔려 있습니다")
-    return "다음  회사 일은 회사 폴더에서 새 세션을 열어 합니다: " + " · ".join(str(c) for c in cases)
+    """설치 · 점검 뒤 다음 할 일. 줄은 nextstep 한 곳에서 나온다(0.4.22)."""
+    return "\n".join(root_next_lines(root))
 
 
-def next_after_newcase(case: Path, prior=None) -> str:
-    first = (f"작년 감사 폴더({prior})에서 전기 감사보고서 · 정산표 · 조서 · 작년 요청 목록을 00 받은자료/전기 로 복사합니다. "
-             "무엇을 옮길지 모르면 그 세션에서 「작년 자료 뭐 옮겨야 돼」 라고 하면 표로 알려 줍니다. " if prior else
-             "작년 감사 폴더가 있으면 그 회사 CLAUDE.md 의 「작년 감사 폴더」 줄에 경로를 적습니다. ")
-    return (f"Claude 앱 Code 탭에서 {case} 로 새 세션을 열고 폴더 신뢰를 승인합니다. " + first +
-            "받은자료는 00 받은자료 아래에 넣습니다(전기 감사보고서 · 전기조서는 전기, 회사제시 시산표 · 재무제표는 회사제시, 분개장은 분개장). "
-            "넣은 뒤 그 세션에서 「요청자료 만들어줘」 라고 합니다")
+next_after_newcase = after_newcase
 
 
 def main(argv=None) -> int:
@@ -106,6 +100,11 @@ def main(argv=None) -> int:
     k.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
     c = sub.add_parser("check")
     c.add_argument("--root")
+    x = sub.add_parser("next", help="다음에 할 일과 회계사가 칠 문장(회사 폴더에서 돌리면 그 회사, 감사 루트면 전 회사)")
+    x.add_argument("--root")
+    x.add_argument("--case")
+    q = sub.add_parser("pm", help="수행중요성. 회계사가 정한 값이 없으면 전기 재무제표로 임시값을 계산해 적는다(회계사 확인 전)")
+    q.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
     args = p.parse_args(argv)
 
     if args.cmd == "newcase":
@@ -129,6 +128,21 @@ def main(argv=None) -> int:
             print(json.dumps(mark_received(case, datetime.datetime.now().isoformat(timespec="seconds")),
                              ensure_ascii=False))
         return 0
+
+    if args.cmd == "pm":
+        case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
+        if case is None:
+            print("회사 폴더를 찾지 못했습니다. 회사 폴더에서 돌리거나 --case 로 주십시오", file=sys.stderr)
+            return 2
+        got = provisional_pm(case)
+        print(json.dumps(got, ensure_ascii=False, indent=1))
+        return 0 if got.get("pm") else 1
+
+    if args.cmd == "next" and not args.root:
+        case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
+        if case is not None:
+            print(case_next_line(case))
+            return 0
 
     if args.cmd == "board":
         case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
@@ -164,6 +178,9 @@ def main(argv=None) -> int:
         r = new_case(root, args.company, args.fy_end, args.pbc, args.prior)
         r["다음"] = next_after_newcase(Path(r["case"]), r.get("작년 감사 폴더"))
         print(json.dumps(r, ensure_ascii=False, indent=1))
+        print(case_next_line(r["case"]))
+    elif args.cmd == "next":
+        print(next_after_setup(root))
     elif args.cmd == "status" and args.set_url:
         try:
             set_publish_url(root, args.set_url)
@@ -176,7 +193,12 @@ def main(argv=None) -> int:
         print(f"게시 주소  {get_publish_url(root) or '없음'}")
     elif args.cmd == "status":
         page = write_status(root)
-        print(page)
+        print(f"현황 파일  {page}")
+        for c in collect(root)["cases"]:     # 경로만 내던 것을 회사마다 상태와 다음 한 줄로(0.4.22)
+            print(f"{c['status']}  {c['name']}  {c['reason']}")
+            print(f"  {case_next_line(c['path'])}")
+        if not list_cases(root):
+            print(next_after_setup(root))
         if args.open:
             webbrowser.open(page.as_uri())
     elif args.cmd == "team" and args.set_url:
@@ -190,7 +212,9 @@ def main(argv=None) -> int:
         print(f"게시용 파일  {write_team_publish(root, cwd=Path.cwd())}")
         print(f"게시 주소  {get_team_url(root) or '없음'}")
     elif args.cmd == "check":
-        return _print_checks(PLUGIN_ROOT, root)
+        code = _print_checks(PLUGIN_ROOT, root)
+        print(next_after_setup(root))
+        return code
     return 0
 
 

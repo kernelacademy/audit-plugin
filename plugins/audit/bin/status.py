@@ -123,27 +123,61 @@ def _memo(case: Path) -> str:
     return p.read_text(encoding="utf-8") if p.is_file() else ""
 
 
-def _findings(case: Path, memo: str, limit_days: int = 3) -> list[dict]:
-    """주요 검토결과: 진행메모 「날짜별 기록」 의 최근 기록에 적힌 「확인 필요」 와 _색인/이슈.json.
-    숫자는 스킬 · 진행메모에 적힌 글 그대로 옮긴다(현황이 새로 계산하지 않는다)."""
-    out, seen_days, day = [], [], ""
+LABELS = ("확인 필요", "찾은 이상", "회계사가 정할 것")      # 진행메모 날짜별 기록의 이 꼬리표 줄을 검토결과로 올린다(0.4.22)
+DECIDE_HEAD = "회계사가 정할 것"
+
+
+def _memo_items(memo: str, limit_days: int) -> list[dict]:
+    """진행메모에서 검토결과 줄을 모은다. {text, src, kind}.
+    - 날짜별 기록(## YYYY-MM-DD)의 최근 limit_days 일: 「- 확인 필요 · 찾은 이상 · 회계사가 정할 것: …」 줄(①② 로 나뉘면 나눠서),
+      그 날 안의 「### 찾은 이상」 · 「### 회계사가 정할 것」 절의 「- 」 줄
+    - 맨 위 「## 회계사가 정할 것」 절의 「- 」 줄(날짜와 상관없이 지금 남은 것)"""
+    out, seen_days, day, sub, top = [], [], "", "", ""
     for line in memo.splitlines():
         m = _DATE_HEAD.match(line)
         if m:
-            day = m.group(1)
+            day, sub, top = m.group(1), "", ""
             if day not in seen_days:
                 seen_days.append(day)
             continue
-        if not day or len(seen_days) > limit_days:
+        if line.startswith("## "):
+            day, sub, top = "", "", line[3:].strip()
+            continue
+        if line.startswith("### "):
+            sub = next((x for x in LABELS if x in line), "")
             continue
         s = line.strip()
-        if s.startswith("- 확인 필요"):
-            body = _HEAD.sub("", s, count=1).strip()
-            parts = [x.strip(" ,·") for x in _CIRCLED.split(body) if x.strip(" ,·")]
-            if len(parts) <= 1 and len(body) > 60:
-                parts = _split_top(body)
-            for x in parts:
-                out.append({"text": x, "src": f"진행메모 {day}"})
+        if not s.startswith("- ") or s.startswith("- [x]"):
+            continue
+        if top == DECIDE_HEAD:
+            t = s[2:].removeprefix("[ ]").strip()
+            if t:
+                out.append({"text": t, "src": "진행메모 회계사가 정할 것", "kind": DECIDE_HEAD})
+            continue
+        if not day or len(seen_days) > limit_days:
+            continue
+        if sub:
+            out.append({"text": s[2:].strip(), "src": f"진행메모 {day}", "kind": sub})
+            continue
+        kind = next((x for x in LABELS if s.startswith(f"- {x}")), "")
+        if not kind:
+            continue
+        body = _HEAD.sub("", s, count=1).strip()
+        parts = [x.strip(" ,·") for x in _CIRCLED.split(body) if x.strip(" ,·")]
+        if len(parts) <= 1 and len(body) > 60:
+            parts = _split_top(body)
+        out += [{"text": x, "src": f"진행메모 {day}", "kind": kind} for x in parts]
+    return out
+
+
+def _findings(case: Path, memo: str, limit_days: int = 3) -> list[dict]:
+    """주요 검토결과: 진행메모의 확인 필요 · 찾은 이상 · 회계사가 정할 것, _색인/이슈.json, 수행중요성 임시값.
+    숫자는 스킬 · 진행메모에 적힌 글 그대로 옮긴다(현황이 새로 계산하지 않는다)."""
+    out, keys = [], set()
+    for x in _memo_items(memo, limit_days):
+        if x["text"] not in keys:
+            keys.add(x["text"])
+            out.append({"text": (f"[{x['kind']}] " if x["kind"] != "확인 필요" else "") + x["text"], "src": x["src"]})
     try:
         iss = json.loads((case / "_색인" / "이슈.json").read_text(encoding="utf-8"))
         for x in (iss.get("issues") if isinstance(iss, dict) else iss) or []:
@@ -152,10 +186,17 @@ def _findings(case: Path, memo: str, limit_days: int = 3) -> list[dict]:
                 out.append({"text": str(t), "src": "_색인/이슈.json"})
     except (OSError, ValueError):
         pass
+    try:
+        pm = json.loads((case / "_색인" / "수행중요성.json").read_text(encoding="utf-8"))
+        if isinstance(pm, dict) and pm.get("pm") and not pm.get("confirmed"):
+            out.append({"text": f"[회계사가 정할 것] 수행중요성 임시값 {int(pm['pm']):,}원으로 진행 중(임시 · 회계사 확인 전)",
+                        "src": "_색인/수행중요성.json"})
+    except (OSError, ValueError):
+        pass
     return out
 
 
-_HEAD = re.compile(r"^- 확인 필요[^:：]{0,40}[:：]?")
+_HEAD = re.compile(r"^- (확인 필요|찾은 이상|회계사가 정할 것)[^:：]{0,40}[:：]?")
 
 
 def _split_top(text: str) -> list[str]:
@@ -173,9 +214,10 @@ def _split_top(text: str) -> list[str]:
     return [x for x in out if x]
 
 
-def _decide(memo_open: list[str], acts: list[dict]) -> list[str]:
-    """정해 주실 것: 진행메모 남은 일 가운데 회계사 몫, 엔진 다음 할 일의 회계사 줄."""
-    out = [x for x in memo_open if "회계사" in x]
+def _decide(memo_open: list[str], acts: list[dict], memo: str = "") -> list[str]:
+    """정해 주실 것: 진행메모 「회계사가 정할 것」 절, 남은 일 가운데 회계사 몫, 엔진 다음 할 일의 회계사 줄."""
+    out = [x["text"] for x in _memo_items(memo, 0) if x["kind"] == DECIDE_HEAD]
+    out += [x for x in memo_open if "회계사" in x and x not in out]
     out += [a["title"] for a in acts if a.get("who") == "회계사" and a["title"] not in out]
     return out
 
@@ -227,7 +269,7 @@ def collect(root, today: str | None = None) -> dict:
             days_left = (datetime.date.fromisoformat(due) - datetime.date.fromisoformat(today)).days if due else None
         except ValueError:
             days_left = None
-        decide = _decide(opened, acts)
+        decide = _decide(opened, acts, memo)
         status, reason = _status(now, days_left, len(missing), len(decide), due_default)
         nxt = next((x for x in opened if "회계사" not in x), "") or next(
             (a["title"] for a in acts if a.get("who") != "회계사"), "") or (
