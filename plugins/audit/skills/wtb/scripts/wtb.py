@@ -656,6 +656,17 @@ def excel_check(path: Path, rows: list[Row], final: dict[int, int]) -> str:
                 pass
 
 
+def materiality_bases(rows: list[Row], final: dict, res: dict) -> dict:
+    """중요성 기준 금액(수정 뒤 최종, 2026-12-09). 전기 재무제표가 없을 때 플러그인 bin/materiality.py 가 이 값으로 임시 중요성을 계산한다.
+    매출액: 수익 가운데 코드 401~430 이거나 이름 · 표시과목에 「매출」 이 든 계정. 세전이익: 당기순이익 + 법인세비용(이름 · 표시과목에 「법인세」)."""
+    def code_k(c):
+        return c // 100 if c >= 10000 else c
+    sales = -sum(final[r.code] for r in rows if r.kind == "수익" and (401 <= code_k(r.code) <= 430 or "매출" in r.name or "매출" in (r.disp or "")))
+    tax = sum(final[r.code] for r in rows if r.kind == "비용" and ("법인세" in r.name or "법인세" in (r.disp or "")))
+    return {"매출액": sales, "법인세비용차감전순이익": res["당기순이익"] + tax, "자산총계": res["자산"],
+            "근거": "정산표 최종 금액. 매출액은 수익 중 코드 401~430 또는 이름에 매출, 세전이익은 당기순이익 + 법인세 계정"}
+
+
 # ---------------------------------------------------------------- 실행
 
 def run(a) -> int:
@@ -695,10 +706,12 @@ def run(a) -> int:
     diffs = [rc for rc in recon if rc["diff"]]
     flagged = [r for r in rows if r.flags]
     xl = "재계산 안 함" if a.재계산없음 else excel_check(out, rows, final)
+    bench = materiality_bases(rows, final, res)
     summary = {
         "출력": str(out), "값 지문": fp, "계정 수": len(rows), "시산표 줄": len(tb.lines),
         "시산표 읽기": "PASS" if read_ok else "FAIL", "차대 검산": "PASS" if zero_ok else "FAIL",
         "검산 값": res, "엑셀": xl,
+        "중요성 기준 금액": bench,
         "확인할 계정": [{"코드": r.code, "계정": r.name, "확인": r.flags} for r in flagged],
         "분개장": {"줄": n_je, "차이 계정": [{k: rc[k] for k in ("code", "name", "calc", "given", "diff")} for rc in diffs],
                  "코드 못 찾은 계정": unknown} if journal else None,

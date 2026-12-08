@@ -94,8 +94,16 @@ def _due(case: Path, fy_end: str) -> tuple[str, bool]:
             return str(d["report_due"])[:10], False
     except (OSError, ValueError):
         pass
+    days = REPORT_DAYS
+    try:                                             # 0.4.23 사무소 정보의 「보고서 목표일 기본: 결산일 + N일」
+        from card import root_report_days
+        from paths import find_root
+        r = find_root(case)
+        days = (root_report_days(r) if r else None) or REPORT_DAYS
+    except Exception:  # noqa: BLE001  목표일 기본값은 못 읽어도 화면은 낸다
+        pass
     try:
-        return (datetime.date.fromisoformat(fy_end) + datetime.timedelta(days=REPORT_DAYS)).isoformat(), True
+        return (datetime.date.fromisoformat(fy_end) + datetime.timedelta(days=days)).isoformat(), True
     except ValueError:
         return "", True
 

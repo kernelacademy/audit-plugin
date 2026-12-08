@@ -55,6 +55,40 @@ def _spec_kinds(spec: dict) -> list[str]:
     return out
 
 
+def _check_after(skills: dict, numbers: set[str]) -> None:
+    """skills 의 after(선행 조서, 2026-12-09). 폴더 표준에 없는 번호 · 자기 자신 · 순환이 있으면 멈춘다."""
+    graph = {}
+    for wp, cfg in skills.items():
+        after = [str(x) for x in (cfg or {}).get("after", [])]
+        bad = [x for x in after if x not in numbers and not folder._is_area(x)]
+        if bad:
+            raise DefinitionError(f"director_rules.yaml skills {wp}: 폴더 표준에 없는 선행 조서입니다: {', '.join(bad)}")
+        if str(wp) in after:
+            raise DefinitionError(f"director_rules.yaml skills {wp}: 자기 자신을 선행 조서로 둘 수 없습니다")
+        graph[str(wp)] = after
+    state: dict[str, int] = {}
+
+    def visit(n: str, path: list[str]) -> None:
+        if state.get(n) == 2:
+            return
+        if state.get(n) == 1:
+            raise DefinitionError("director_rules.yaml 선행 조서가 돌고 돕니다: " + " → ".join(path + [n]))
+        state[n] = 1
+        for m in graph.get(n, []):
+            visit(m, path + [n])
+        state[n] = 2
+
+    for n in graph:
+        visit(n, [])
+
+
+def after_of(c: "_Case", no: str) -> list[str]:
+    """이 감사에서 no 보다 먼저 있어야 하는데 아직 「없음」 인 선행 조서(조서목록에 든 것만, 2026-12-09)."""
+    cfg = _skill_cfg(c, no) or {}
+    have = {w["no"]: w for w in c.workpapers()}
+    return [str(x) for x in cfg.get("after", []) if str(x) in have and have[str(x)]["status"] == "없음"]
+
+
 def load_definitions() -> tuple[dict, dict, dict]:
     """(폴더 표준, 대응 표, 지휘 규칙). 표에 없는 종류 이름이나 규칙 이름이 있으면 멈춘다."""
     std = folder.load_standard()
@@ -77,6 +111,7 @@ def load_definitions() -> tuple[dict, dict, dict]:
     bad = [f"{where}: {k}" for where, k in used if k not in known]
     if bad:
         raise DefinitionError("폴더 표준에 없는 받은자료 종류입니다: " + "; ".join(bad))
+    _check_after(rules.get("skills") or {}, set(folder._wp_folder_map(std)))
     names = [s["name"] for s in rules["stages"]]
     if tuple(names) != STAGES:
         raise DefinitionError(f"director_rules.yaml stages 는 {' · '.join(STAGES)} 순서여야 합니다: {names}")
@@ -976,11 +1011,15 @@ def _actions(c: _Case, miss: list[dict], full: bool = False, through: str | None
             now_i = STAGES.index(_stage_of(c))
             last_i = max(now_i + 1, STAGES.index(through)) if through else now_i + 1
             groups: dict = {}
+            waiting: dict = {}          # 선행 조서가 없어 미룬 조서 → 그 선행 조서(2026-12-09)
             for w in wps:
                 if _wp_stage(c, w) > last_i:
                     continue
                 cfg = _skill_cfg(c, w["no"]) if w["status"] == "없음" else None
                 got = _needs_met(c, cfg) if cfg else None
+                if got is not None and after_of(c, w["no"]):
+                    waiting[w["no"]] = after_of(c, w["no"])
+                    continue
                 if got is not None:
                     g = groups.setdefault(cfg["skill"], {"wps": [], "needs": []})
                     g["wps"].append(label(w))
@@ -992,6 +1031,10 @@ def _actions(c: _Case, miss: list[dict], full: bool = False, through: str | None
                 else:
                     kw = {"no": " · ".join(x["no"] for x in g["wps"]), "name": f"({len(g['wps'])}개)"}
                 needs = (f"필요한 자료가 모두 있습니다({' · '.join(g['needs'])})" if g["needs"] else "받은자료 없이 만들 수 있습니다")
+                nos = {x["no"] for x in g["wps"]}
+                held = [f"{k} 은 {' · '.join(v)} 를 만든 다음에 만듭니다" for k, v in waiting.items() if set(v) & nos]
+                if held:
+                    needs += f". 선행 조서: {'; '.join(held)}"
                 add(r, workpaper=first["no"], skill=skill, needs=needs, **kw)
                 out[-1]["_nos"] = [x["no"] for x in g["wps"]]
         elif rid == "전기이어받기":

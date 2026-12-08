@@ -1,4 +1,4 @@
-"""감사에이전트 명령줄: setup · newcase · next · status · team · board · changes · mark · check · pm."""
+"""감사에이전트 명령줄: setup · newcase · intake · next · status · team · board · changes · mark · check · pm."""
 from __future__ import annotations
 
 import argparse
@@ -13,8 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from board import summary, write_board  # noqa: E402
 from checks import run_checks  # noqa: E402
+from card import CASE_FIELDS, ROOT_FIELDS, empty as card_empty, ensure_root_section, fill_case_from_index, read as card_read, set_case, set_fields  # noqa: E402
+from intake import SUBS, intake  # noqa: E402
 from facts import last_mark, mark_received, new_received  # noqa: E402
-from materiality import provisional_pm  # noqa: E402
+from materiality import confirm_pm, provisional_pm  # noqa: E402
 from nextstep import after_newcase, case_next_line, root_next_lines  # noqa: E402
 from paths import base_dir, find_case, find_root, list_cases, say, skill_dir  # noqa: E402
 from setup import make_root, new_case, repair_settings  # noqa: E402
@@ -81,7 +83,19 @@ def main(argv=None) -> int:
     n.add_argument("--company", required=True)
     n.add_argument("--fy-end", required=True)
     n.add_argument("--prior", help="작년 감사 폴더(읽기만 한다. 옮기는 것은 회계사)")
+    n.add_argument("--received", help="올해 받은자료가 든 폴더. 원본은 두고 00 받은자료 로 복사해 나눈다(0.4.23)")
     n.add_argument("--pbc", default=str(PBC))
+    cd = sub.add_parser("card", help="감사 루트 사무소 정보 · 회사 카드 칸을 보이거나 채운다(--show, --set 칸=값)")
+    cd.add_argument("--root", help="감사 루트(사무소 정보)")
+    cd.add_argument("--case", help="회사 폴더(회사 카드). --root 가 없으면 지금 폴더에서 찾는다")
+    cd.add_argument("--set", action="append", default=[], metavar="칸=값")
+    cd.add_argument("--ai", action="store_true", help="AI 초안으로 적는다(빈칸 · AI 초안 칸만 고친다)")
+    cd.add_argument("--basis", default="", help="AI 초안의 근거 파일")
+    cd.add_argument("--show", action="store_true")
+    i = sub.add_parser("intake", help="회계사가 준 폴더의 자료를 00 받은자료 로 복사해 나누고 원본과 대조한다(원본은 읽기만)")
+    i.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
+    i.add_argument("--src", required=True, help="자료가 든 폴더")
+    i.add_argument("--to", choices=SUBS, help="모두 이 하위 폴더에 넣는다(예: 작년 감사 폴더는 전기)")
     t = sub.add_parser("status")
     t.add_argument("--root")
     t.add_argument("--open", action="store_true")
@@ -105,6 +119,7 @@ def main(argv=None) -> int:
     x.add_argument("--case")
     q = sub.add_parser("pm", help="수행중요성. 회계사가 정한 값이 없으면 전기 재무제표로 임시값을 계산해 적는다(회계사 확인 전)")
     q.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
+    q.add_argument("--confirm", type=int, help="회계사가 정한 수행중요성(원). 회계사가 대화에서 금액을 말했을 때만 쓴다")
     args = p.parse_args(argv)
 
     if args.cmd == "newcase":
@@ -129,18 +144,63 @@ def main(argv=None) -> int:
                              ensure_ascii=False))
         return 0
 
+    if args.cmd == "intake":
+        case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
+        if case is None:
+            print("회사 폴더를 찾지 못했습니다. 회사 폴더에서 돌리거나 --case 로 주십시오", file=sys.stderr)
+            return 2
+        try:
+            r = intake(case, Path(args.src).expanduser(), args.to)
+        except (FileNotFoundError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 2
+        print(json.dumps(r, ensure_ascii=False, indent=1))
+        print(case_next_line(case))
+        return 1 if r["불일치"] else 0
+
+    if args.cmd == "card":
+        vals = {}
+        for s in args.set:
+            if "=" not in s:
+                print(f"--set 은 칸=값 으로 적어 주십시오: {s}", file=sys.stderr)
+                return 2
+            k, v = s.split("=", 1)
+            vals[k.strip()] = v.strip()
+        if args.root:
+            md = Path(args.root).expanduser().resolve() / "CLAUDE.md"
+            if not md.is_file():
+                print(f"감사 루트 CLAUDE.md 가 없습니다: {md}. 설치를 먼저 돌려 주십시오", file=sys.stderr)
+                return 2
+            ensure_root_section(md)
+            r = set_fields(md, vals, args.ai, args.basis, ROOT_FIELDS) if vals else {}
+            fields = ROOT_FIELDS
+        else:
+            case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
+            if case is None:
+                print("회사 폴더를 찾지 못했습니다. 회사 폴더에서 돌리거나 --case 로 주십시오", file=sys.stderr)
+                return 2
+            md = case / "CLAUDE.md"
+            r = set_case(case, vals, args.ai, args.basis) if vals else {}
+            fields = CASE_FIELDS
+        print(json.dumps({"파일": str(md), **r, "칸": card_read(md, fields), "빈칸": card_empty(md, fields)},
+                         ensure_ascii=False, indent=1))
+        return 1 if r and r.get("건너뜀") and not r.get("고침") else 0
+
     if args.cmd == "pm":
         case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
         if case is None:
             print("회사 폴더를 찾지 못했습니다. 회사 폴더에서 돌리거나 --case 로 주십시오", file=sys.stderr)
             return 2
-        got = provisional_pm(case)
+        got = confirm_pm(case, args.confirm) if args.confirm else provisional_pm(case)
         print(json.dumps(got, ensure_ascii=False, indent=1))
         return 0 if got.get("pm") else 1
 
     if args.cmd == "next" and not args.root:
         case = find_case(Path(args.case).expanduser() if args.case else Path.cwd())
         if case is not None:
+            filled = fill_case_from_index(case)          # 0.4.23 요청자료 엔진이 읽은 업종 · 감사 구분으로 회사 카드 빈칸을 채운다
+            if filled:
+                print(f"회사 카드  {' · '.join(filled)} 을 요청자료 엔진이 읽은 값으로 채웠습니다(AI 초안, 회계사 확인 전)")
             print(case_next_line(case))
             return 0
 
@@ -176,7 +236,12 @@ def main(argv=None) -> int:
         return 2
     if args.cmd == "newcase":
         r = new_case(root, args.company, args.fy_end, args.pbc, args.prior)
-        r["다음"] = next_after_newcase(Path(r["case"]), r.get("작년 감사 폴더"))
+        if args.received:
+            try:
+                r["받은자료 복사"] = intake(r["case"], Path(args.received).expanduser())
+            except (FileNotFoundError, ValueError) as e:
+                r.setdefault("주의", []).append(f"받은자료를 복사하지 못했습니다: {e}")
+        r["다음"] = next_after_newcase(Path(r["case"]), r.get("작년 감사 폴더"), r.get("받은자료 복사"))
         print(json.dumps(r, ensure_ascii=False, indent=1))
         print(case_next_line(r["case"]))
     elif args.cmd == "next":

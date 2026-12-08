@@ -166,7 +166,7 @@ def _conditional_ok(no: str, std: dict, case: dict) -> bool:
     cond = {str(k): v for k, v in std.get("conditional", {}).items()}.get(no)
     if cond is None:
         return True
-    return cond == "초도감사" and case.get("engagement_kind") == "초도감사"
+    return cond in ("초도감사", "계속감사") and case.get("engagement_kind") == cond   # 계속감사 조건은 1101A(2026-12-09)
 
 
 REVIEW_RE = re.compile(r"^검토의견_(.+?)\.(xlsx|xlsm)$")

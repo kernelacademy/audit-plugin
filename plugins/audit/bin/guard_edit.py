@@ -50,7 +50,7 @@ def main() -> int:
         "permissionDecision": "deny",
         "permissionDecisionReason": (
             "00 받은자료 는 회사가 준 원본이라 읽기만 합니다. 고친 판 · 결과물은 _작업 이나 조서 폴더에 씁니다. "
-            "회사가 새 판을 주면 회계사가 받은자료에 직접 넣습니다."),
+            "회사가 새 판을 주면 회계사가 직접 넣거나, 폴더 경로를 받아 audit:받은자료 명령(hub.py intake)으로 복사합니다."),
     }}, ensure_ascii=False))
     return 0
 

@@ -54,6 +54,28 @@ def _tb(case: Path) -> bool:
                for p in _files(case / "00 받은자료") if PRIOR_REL.split("/")[-1] not in p.relative_to(case / "00 받은자료").parts)
 
 
+def _analytics(case: Path) -> bool:
+    """위험평가 분석적절차(2120A)를 했는지. 2120A 조서, 사전분석 메모, 감사매니저의 분석적 검토 메모 가운데 하나가 있으면 했다고 본다."""
+    risk = case / "2000 위험평가"
+    return (any(risk.glob("2120A*")) or (risk / "사전분석_메모.md").is_file()
+            or any((case / "_작업").glob("분석적검토_*.md")))
+
+
+def _materiality(case: Path) -> str:
+    """중요성(2700A) 상태: 확정 · 임시 · 없음. 회계사가 _색인/수행중요성.json 의 confirmed 를 true 로 바꾸거나 2700A 조서가 있으면 확정."""
+    if any((case / "2000 위험평가").glob("2700A*")):
+        return "확정"
+    p = case / "_색인" / "수행중요성.json"
+    try:
+        import json
+        cur = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+    except (OSError, ValueError):
+        cur = None
+    if isinstance(cur, dict) and cur.get("confirmed") and cur.get("pm"):
+        return "확정"
+    return "임시" if isinstance(cur, dict) and cur.get("pm") else "없음"
+
+
 def case_next(case) -> dict:
     """회사 폴더 하나의 다음 할 일: {step, say, where?, note?}. say 는 회계사가 그대로 칠 문장."""
     case = Path(case)
@@ -73,6 +95,16 @@ def case_next(case) -> dict:
                 "note": "정산표는 시산표가 온 뒤에 만듭니다. 빠진 자료 요청은 「빠진 자료 다시 요청 메일 써줘」"}
     if not _wtb(case):
         return {"step": "정산표", "say": "정산표 만들어줘"}
+    # 정산표 다음은 위험평가 단계(기준서 315 · 320): 분석적절차(2120A)로 이슈를 고르고 중요성(2700A)을 정한 뒤에
+    # 분개 테스트 · 계정별 조서처럼 수행중요성을 쓰는 절차로 간다(2026-12-09, 0.4.23. 12-09 시나리오에서 정산표 뒤 바로 4000 으로 갔다)
+    if not _analytics(case):
+        return {"step": "분석적 검토(2120A)", "say": "정산표로 분석적 검토 해줘"}
+    mat = _materiality(case)
+    if mat == "없음":
+        return {"step": "중요성(2700A)", "say": "중요성 후보 계산해줘"}
+    if mat == "임시":
+        return {"step": "중요성 확정(회계사)", "say": "수행중요성 <금액>원으로 확정해줘",
+                "note": "임시값은 _색인/수행중요성.json 에 있습니다. 확정 전에는 분개 테스트 · 계정별 조서를 시작하지 않습니다"}
     if _has(case / "00 받은자료" / "분개장") and not _has(case / "3000 위험대응" / "3600-JET"):
         return {"step": "분개 테스트", "say": "분개 테스트 돌려줘"}
     if not _has(case / "4000 계정별"):
@@ -91,6 +123,8 @@ def case_next_line(case) -> str:
     name = case_info(case)["company"]
     if n.get("where"):
         return f"다음  {name}: {n['step']}. {n['where']} 에 넣은 뒤 「{n['say']}」. {n['note']}"
+    if n.get("note"):
+        return f"다음  {name}: {n['step']}. 「{n['say']}」. {n['note']}"
     if n["step"] == "현황 · 브리핑":
         return f"다음  {name}: {n['say']}"
     return f"다음  {name}: {n['step']}. 「{n['say']}」"
@@ -124,13 +158,21 @@ def root_next_lines(root) -> list[str]:
     return out
 
 
-def after_newcase(case: Path, prior=None) -> str:
-    """새회사 바로 뒤 안내(0.4.20 「다음」 줄, 0.4.21 작년 감사 폴더). 끝에 그 회사의 다음 단계 문장을 붙인다."""
+def after_newcase(case: Path, prior=None, received=None) -> str:
+    """새회사 바로 뒤 안내(0.4.20 「다음」 줄, 0.4.21 작년 감사 폴더, 0.4.23 받은자료 복사). 끝에 그 회사의 다음 단계 문장을 붙인다."""
     case = Path(case)
-    first = (f"작년 감사 폴더({prior})에서 전기 감사보고서 · 정산표 · 조서 · 작년 요청 목록을 {PRIOR_REL} 로 복사합니다. "
-             "무엇을 옮길지 모르면 그 세션에서 「작년 자료 뭐 옮겨야 돼」 라고 하면 표로 알려 줍니다. " if prior else
-             "작년 감사 폴더가 있으면 그 회사 CLAUDE.md 의 「작년 감사 폴더」 줄에 경로를 적습니다. ")
     n = case_next(case)
-    return (f"Claude 앱 Code 탭에서 {case} 로 새 세션을 열고 폴더 신뢰를 승인합니다. " + first +
-            "받은자료는 00 받은자료 아래에 넣습니다(전기 감사보고서 · 전기조서는 전기, 회사제시 시산표 · 재무제표는 회사제시, 분개장은 분개장). "
-            f"넣은 뒤 그 세션에서 「{n['say']}」 라고 합니다")
+    out = f"Claude 앱 Code 탭에서 {case} 로 새 세션을 열고 폴더 신뢰를 승인합니다. "
+    if received:
+        out += (f"받은자료 {received['복사']}개를 00 받은자료 아래 종류별 폴더로 복사했습니다(표: {received['기록']}). ")
+        if received.get("빈 폴더") and "전기" in received["빈 폴더"] and not prior:
+            out += (f"전기 자료(전기 감사보고서 · 정산표 · 조서)는 아직 없습니다. 있으면 그 세션에서 「작년 감사 폴더는 <경로>야. 전기에 넣어줘」 라고 합니다. ")
+    elif prior:
+        out += (f"작년 감사 폴더({prior})의 전기 감사보고서 · 정산표 · 조서 · 작년 요청 목록은 그 세션에서 「작년 자료 전기에 넣어줘」 라고 하면 "
+                f"표로 보이고 {PRIOR_REL} 로 복사합니다. ")
+    else:
+        out += "작년 감사 폴더가 있으면 그 회사 CLAUDE.md 의 「작년 감사 폴더」 줄에 경로를 적습니다. "
+    if not received:
+        out += ("받은자료는 폴더 경로를 주며 「이 폴더 자료 받은자료에 넣어줘」 라고 하면 원본은 두고 종류별로 복사합니다. "
+                "직접 넣을 때는 00 받은자료 아래 종류별 폴더에 넣습니다(전기 감사보고서 · 전기조서는 전기, 회사제시 시산표 · 재무제표는 회사제시, 분개장은 분개장). ")
+    return out + f"그 세션에서 「{n['say']}」 라고 합니다"

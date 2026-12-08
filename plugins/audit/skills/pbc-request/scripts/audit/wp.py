@@ -42,6 +42,7 @@ FONT = "맑은 고딕"
 WON = '#,##0;[Red]-#,##0;"-"'
 PCT = '0.0%;[Red]-0.0%;"-"'
 INPUT_SHEET, CHECK_SHEET, META_SHEET = "_기입란", "_검산", "_조서"
+REF_SHEET = "_참조"     # 조서번호 칸이 가리키는 조서(2026-12-09). check 가 그 조서 파일이 폴더에 있는지 본다
 RULES = ("required", "number", "yesno", "date", "optional")
 SHEET_NAME_MAX = 31
 SHEET_NAME_BAD = "/\\?*[]:"
@@ -121,6 +122,7 @@ class Book:
         self.wb.remove(self.wb.active)
         self.inputs: list[tuple] = []     # (sheet, ref, label, rule)
         self.checks: list[tuple] = []     # (label, formula, expected)
+        self.refs: list[tuple] = []       # (sheet, ref, 가리키는 조서번호)
 
     # ---------------------------------------------------------- 모양
     def sheet(self, name: str, widths: list[int], head: bool = True):
@@ -190,6 +192,13 @@ class Book:
                 ws.cell(r, c).border = BOX
         return row + 4
 
+    def link(self, ws, row: int, col: int, no: str, text: str | None = None):
+        """조서번호 칸. 다른 조서 no 를 가리킨다고 적어 두면 check 가 그 조서가 폴더에 있는지 본다."""
+        c = self.put(ws, row, col, text or no, wrap=True)
+        if no in folder._wp_folder_map(folder.load_standard()) or folder._is_area(no):
+            self.refs.append((ws.title, c.coordinate, no))      # 표준에 없는 번호(서식 안 부속 조서 8300A 등)는 글로만 둔다
+        return c
+
     def verify(self, label: str, formula: str, expected) -> None:
         """엔진 검산 한 줄. formula 는 엑셀 수식(예: "=SUM('Lead'!C8:C20)"), expected 는 엔진이 계산한 값."""
         self.checks.append((label, formula, expected))
@@ -238,6 +247,12 @@ class Book:
         for label, formula, expected in self.checks:
             ws.append([label, formula, expected])
         ws.sheet_state = "hidden"
+        if self.refs:
+            ws = self.wb.create_sheet(REF_SHEET)
+            ws.append(["시트", "셀", "조서번호"])
+            for row in self.refs:
+                ws.append(list(row))
+            ws.sheet_state = "hidden"
         ws = self.wb.create_sheet(META_SHEET)
         for k, v in (("조서번호", self.no), ("이름", self.title), ("회사제시 판", self.version or ""),
                      ("만든 시각", datetime.now().strftime("%Y-%m-%d %H:%M")), ("만든 것", "audit 엔진")):
@@ -273,6 +288,49 @@ def readback(path: Path) -> list[dict]:
     return out
 
 
+def resolve_ref(ref: str | None, engagement_kind: str | None) -> tuple[str, str] | None:
+    """한공회 문항 데이터의 조서번호 칸 값 → (조서번호, 보일 글). {계약전} 은 초도감사 1100A · 계속감사 1101A, '번호|글' 은 그 조서를 가리키는 글.
+    비었으면 None(2026-12-09)."""
+    if not ref:
+        return None
+    ref = str(ref)
+    if "{계약전}" in ref:
+        no = "1100A" if engagement_kind == "초도감사" else "1101A"
+        return no, ref.replace("{계약전}", no)
+    if "|" in ref:
+        no, text = ref.split("|", 1)
+        return no.strip(), text.strip()
+    return ref.strip(), ref.strip()
+
+
+def row_height(text: str, width: float, cap: int = 8) -> float:
+    """줄바꿈 칸의 행 높이. 열 너비 1 에 한글 약 0.6 자가 든다고 보고 줄 수를 센다(60자 한 줄로 잡아 잘리던 것, 2026-12-09)."""
+    per = max(8, int((width or 10) * 0.6))
+    lines = sum(max(1, -(-len(part) // per)) for part in str(text or "").split("\n"))
+    return 15 * max(1, min(cap, lines))
+
+
+def missing_refs(path: Path, wb=None) -> list[str]:
+    """조서번호 칸(_참조)이 가리키는데 감사 폴더에 없는 조서. 감사 폴더는 조서 파일의 두 단계 위(<감사 폴더>/<구간 폴더>/<파일>)."""
+    path = Path(path)
+    wb = wb or load_workbook(path, data_only=True)
+    if REF_SHEET not in wb.sheetnames:
+        return []
+    d = path.parent.parent
+    numbers = list(folder._wp_folder_map(folder.load_standard()))
+    have = set()
+    for p in d.rglob("*"):          # 조서 구간 폴더만 본다. 조서 폴더(8000 감사완결/8100B/)도 그 조서로 센다
+        top = p.relative_to(d).parts[0]
+        if top.startswith(("00", "_")) or p.name.startswith("~$") or p.parent == d:
+            continue
+        have.add(folder.match_workpaper(p.stem if p.is_file() else p.name, numbers))
+    out = []
+    for sheet, ref, no in wb[REF_SHEET].iter_rows(min_row=2, values_only=True):
+        if no and str(no) not in have:
+            out.append(f"참조 조서 없음: {sheet}!{ref} → {no}")
+    return out
+
+
 def _blank(v) -> bool:
     return v is None or (isinstance(v, str) and not v.strip())
 
@@ -293,6 +351,7 @@ def check(path: Path) -> list[str]:
         elif rule == "date" and not isinstance(v, (date, datetime)):
             probs.append(f"날짜가 아님: {where} = {v}")
     wb = load_workbook(path, data_only=True)
+    probs += missing_refs(path, wb)
     if CHECK_SHEET in wb.sheetnames:
         wbf = load_workbook(path, data_only=False)
         for i, (label, formula, expected) in enumerate(wb[CHECK_SHEET].iter_rows(min_row=2, values_only=True), 2):

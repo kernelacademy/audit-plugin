@@ -947,6 +947,87 @@ def _may_write(path: Path, made: dict, force: bool) -> bool:
     return made.get(path.name) == _sha(path)
 
 
+# ---------------------------------------------------------------- 기입란 이어받기(2026-12-09)
+# 엔진이 쓴 엑셀 조서의 엔진판(손대기 전 사본)을 _작업/엔진판 에 둔다. 다시 만들 때 지금 파일과 엔진판을 칸마다 견줘
+#  - 다른 칸이 모두 기입란(노란 칸, _기입란 시트)이면: 새로 만든 조서에 그 값을 같은 항목 이름으로 옮겨 적는다(숫자 · 판독은 새 값)
+#  - 기입란 밖에 다른 칸이 하나라도 있으면: 회계사가 손으로 고친 조서로 보고 지금처럼 다시 만들지 않는다(고친 칸을 경고로 알린다)
+#  - 엔진판이 없으면(이 기능 전에 만든 조서): 지금처럼 해시가 같을 때만 다시 쓴다
+ENGINE_COPY = "_작업/엔진판"
+
+
+def _engine_copy(d: Path, path: Path) -> Path:
+    return Path(d) / ENGINE_COPY / path.name
+
+
+def _cells(path: Path) -> dict:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(path)
+    out = {}
+    for ws in wb.worksheets:
+        if ws.title == wp.META_SHEET:          # 만든 시각만 다르다
+            continue
+        for row in ws.iter_rows():
+            for c in row:
+                if c.value not in (None, ""):
+                    out[(ws.title, c.coordinate)] = c.value
+    return out
+
+
+def _input_keys(path: Path) -> dict:
+    """(시트, 셀) → 같은 항목 이름이 여럿이면 몇 번째인지까지 붙인 열쇠."""
+    seen: dict = {}
+    out = {}
+    for x in wp.readback(path):
+        n = seen.get(x["label"], 0)
+        seen[x["label"]] = n + 1
+        out[(x["sheet"], x["ref"])] = (x["label"], n)
+    return out
+
+
+def _edits(d: Path, path: Path) -> tuple[dict, list[str]] | None:
+    """엔진판과 견준 손 수정. (옮길 기입란 값 {열쇠: 값}, 기입란 밖에서 바뀐 칸 목록). 엔진판이 없으면 None."""
+    base = _engine_copy(d, path)
+    if not base.exists() or not path.exists():
+        return None
+    now, was = _cells(path), _cells(base)
+    keys = _input_keys(base)
+    carry, outside = {}, []
+    for k in sorted(set(now) | set(was)):
+        if now.get(k) == was.get(k):
+            continue
+        if k in keys:
+            carry[keys[k]] = now.get(k)
+        elif k[0] != wp.INPUT_SHEET:
+            outside.append(f"{k[0]}!{k[1]}")
+    return carry, outside
+
+
+def _put_carry(path: Path, carry: dict) -> list[str]:
+    """새로 만든 조서의 기입란에 옮겨 적는다. 새 조서에 없는 항목 이름 목록을 돌려준다."""
+    if not carry:
+        return []
+    from openpyxl import load_workbook
+
+    keys = {v: k for k, v in _input_keys(path).items()}
+    wb = load_workbook(path)
+    lost = []
+    for key, v in carry.items():
+        if key not in keys:
+            lost.append(key[0])
+            continue
+        sheet, ref = keys[key]
+        wb[sheet][ref].value = v
+    wb.save(path)
+    return lost
+
+
+def _keep_engine_copy(d: Path, path: Path) -> None:
+    dst = _engine_copy(d, path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(path, dst)
+
+
 def _rel(d: Path, p: Path) -> str:
     return p.relative_to(d).as_posix()
 
@@ -986,20 +1067,62 @@ def _prior_summary_rows(b: wp.Book, ws, row: int, data: dict) -> int:
     return row + 1
 
 
-def _checklist(b: wp.Book, ws, row: int, no: str) -> int:
+def _checklist(b: wp.Book, ws, row: int, no: str, case: dict | None = None) -> int:
     items = json.loads((Path(__file__).resolve().parent.parent / "tools" / "proto_data" / "kicpa_checklists.json").read_text(encoding="utf-8"))[no]
     row = b.section(ws, row, items["title"] + " (한공회 감사조서 서식 문항)")
     row = b.head(ws, row, ["항목", "조서번호", "수행자", "수행 결과·비고"])
+    width = ws.column_dimensions["A"].width
     for n, (text, ref) in enumerate(items["items"], 1):
         numbered = bool(re.match(r"^\d+[.,]", text.strip()))
         b.put(ws, row, 1, text, wrap=True, bold=numbered)
-        b.put(ws, row, 2, ref or None)
+        link = wp.resolve_ref(ref, (case or {}).get("engagement_kind"))
+        if link:            # 문항이 근거로 삼는 조서(1100 → 1100A · 1101A). check 가 그 조서가 폴더에 있는지 본다(2026-12-09)
+            b.link(ws, row, 2, *link)
+        else:
+            b.put(ws, row, 2, None)
         if numbered:
             b.ask(ws, row, 3, f"점검 {n} 수행자", rule="optional")
             b.ask(ws, row, 4, f"점검 {n} 수행 결과", rule="required")
-        ws.row_dimensions[row].height = 15 * max(1, min(6, len(text) // 60 + 1))
+        ws.row_dimensions[row].height = wp.row_height(text, width)
         row += 1
     return row + 1
+
+
+# 한공회 서식을 그대로 복사해 머리(회사명 · 결산일)만 채우는 조서(2026-12-09). 서식의 수식 · 입력 표시는 그대로 둔다.
+# 1100 의 점검 1 · 2 가 근거로 삼는 계약전 위험평가표다. 초도감사 1100A(수임), 계속감사 1101A(계속). 평가 칸은 회계사가 채운다
+KICPA_FORMS = {"1100A": {"company": "D4", "fy_end": "D5"}, "1101A": {"company": "D4", "fy_end": "D5"}}
+
+
+def kicpa_form_path(d: Path, no: str) -> Path | None:
+    """한공회 서식 원본. 감사 루트 _맥락/한공회서식(설치가 깐다)을 먼저, 없으면 플러그인 assets/맥락/한공회서식."""
+    places = [p / "_맥락" / "한공회서식" for p in Path(d).resolve().parents]
+    places.append(Path(__file__).resolve().parents[4] / "assets" / "맥락" / "한공회서식")
+    for place in places:
+        hits = sorted(place.glob(f"감사조서서식_{no}_*.xlsx")) if place.is_dir() else []
+        if hits:
+            return hits[0]
+    return None
+
+
+def make_kicpa_form(d: Path, no: str, case: dict, path: Path) -> bool:
+    """서식을 복사하고 머리를 채운다. 서식이 없으면 False(엔진이 만들지 않고 경고만 남긴다)."""
+    from openpyxl import load_workbook
+
+    src = kicpa_form_path(d, no)
+    if src is None:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb = load_workbook(src)
+    ws = wb.active
+    cells = KICPA_FORMS[no]
+    comp = case.get("company") or {}
+    ws[cells["company"]] = comp.get("name") if isinstance(comp, dict) else (str(comp) if comp else None)
+    fe = case.get("fiscal_year_end")
+    if fe:
+        ws[cells["fy_end"]] = date.fromisoformat(fe)
+        ws[cells["fy_end"]].number_format = "yyyy-mm-dd"
+    wb.save(path)
+    return True
 
 
 def make_1100(d: Path, data: dict, case: dict) -> wp.Book:
@@ -1065,7 +1188,7 @@ def make_1100(d: Path, data: dict, case: dict) -> wp.Book:
         b.put(ws, row, 1, "없음" if pw else "전기조서 없음")
         row += 1
     row += 1
-    row = _checklist(b, ws, row, "1100")
+    row = _checklist(b, ws, row, "1100", case)
     row = b.section(ws, row, "계약 수락 · 유지 판단 (감사인)")
     b.put(ws, row, 1, "위험 요인 메모")
     b.ask(ws, row, 2, "위험 요인 메모", rule="optional")
@@ -1098,7 +1221,7 @@ def make_2100(d: Path, data: dict, case: dict) -> wp.Book:
             b.put(ws, row, 3, was[label], wrap=True, color=wp.MUTED)
         row += 1
     row += 1
-    row = _checklist(b, ws, row, "2100")
+    row = _checklist(b, ws, row, "2100", case)
     b.conclusion(ws, row, 4, label="기업 이해 결론")
 
     tp = data["parties"]
@@ -1545,13 +1668,42 @@ def build(d: Path, dart_target: str | None = None, force: bool = False, now: str
 
     made = dict(data.get("made", {}))
     wrote, skipped = [], []
+    # 1100 이 가리키는 계약전 위험평가표를 1100 보다 먼저 만든다(지휘 규칙 skills 1100 after). 감사 구분에 맞는 하나만
+    form_no = "1100A" if case.get("engagement_kind") == "초도감사" else "1101A"
+    pform = wp.path_for(d, form_no)
+    if not _may_write(pform, made, force):
+        skipped.append(_rel(d, pform))
+    elif pform.exists() and not force:
+        pass                                 # 엔진이 만든 그대로면 다시 쓸 것이 없다(머리만 채운 서식)
+    elif make_kicpa_form(d, form_no, case, pform):
+        made[pform.name] = _sha(pform)
+        wrote.append(_rel(d, pform))
+    else:
+        data["warnings"].append(f"한공회 서식 {form_no} 를 찾지 못해 만들지 않았습니다. 감사 루트 _맥락/한공회서식 을 확인해 주십시오")
     for no, maker in (("PBC", None), ("1100", make_1100), ("2100", make_2100)):
         path = wp.path_for(d, no)
-        if not _may_write(path, made, force):
+        ed = None if force else _edits(d, path)
+        if ed is not None and ed[1]:          # 기입란 밖을 손으로 고쳤다. 덮지 않는다
+            skipped.append(_rel(d, path))
+            data["warnings"].append(f"{_rel(d, path)}: 기입란 밖 {len(ed[1])}칸을 고쳐 다시 만들지 않았습니다"
+                                    f"({', '.join(ed[1][:5])}{' 외' if len(ed[1]) > 5 else ''}). 숫자가 옛 값일 수 있습니다")
+            continue
+        if ed is None and not _may_write(path, made, force):
             skipped.append(_rel(d, path))
             continue
+        if ed and ed[0]:                      # 덮기 전에 회계사가 적은 판을 남긴다(옮기지 못한 칸이 있어도 되찾게)
+            keep = Path(d) / ENGINE_COPY / "이전판" / f"{path.stem}_{datetime.now():%Y%m%d-%H%M%S}{path.suffix}"
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, keep)
         b = make_pbc(d, data)[0] if no == "PBC" else maker(d, data, case)
         b.save(path)
+        _keep_engine_copy(d, path)
+        lost = _put_carry(path, ed[0]) if ed else []
+        if ed and ed[0]:
+            data["warnings"].append(f"{_rel(d, path)}: 회계사가 적은 기입란 {len(ed[0]) - len(lost)}칸을 새 조서로 옮겼습니다")
+        if lost:
+            data["warnings"].append(f"{_rel(d, path)}: 새 조서에 없는 기입란이라 옮기지 못했습니다: {', '.join(lost[:5])}"
+                                    f"{' 외' if len(lost) > 5 else ''}. 엔진판 사본 {ENGINE_COPY} 과 견줘 주십시오")
         made[path.name] = _sha(path)
         wrote.append(_rel(d, path))
     p1200 = wp.path_for(d, "1200", ext=".docx")

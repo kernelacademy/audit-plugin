@@ -491,8 +491,12 @@ def _table(b: wp.Book, ws, row: int, rows: list[dict], no: str, key: str, dv, ev
             b.put(ws, row, 6, marks[i - 1], wrap=True, color="B3261E")
         kind = x["kind"]
         b.put(ws, row, 1, x["text"], wrap=True, bold=(kind == "head"), color=wp.MUTED if kind == "note" else None)
-        ws.row_dimensions[row].height = 15 * max(1, min(6, len(x["text"]) // 60 + 1))
-        b.put(ws, row, 2, x["ref"] or None)
+        ws.row_dimensions[row].height = wp.row_height(x["text"], ws.column_dimensions["A"].width, cap=6)
+        link = wp.resolve_ref(x["ref"], ((folder._read(b.d / "_색인" / "감사건.json", {}) or {}).get("engagement_kind")))
+        if link:            # 문항이 근거로 삼는 조서. check 가 그 조서가 폴더에 있는지 본다(2026-12-09)
+            b.link(ws, row, 2, *link)
+        else:
+            b.put(ws, row, 2, None)
         lab = f"{key}{i}. {x['text'][:40]}"
         if kind == "head" and evaluate is not None and x["level"] == 1 and not any(w in x["text"][:12] for w in ("결론", "기타")):
             evaluate.add(b.ask(ws, row, 3, f"{lab} | 평가결과", rule="required").coordinate)
