@@ -182,9 +182,31 @@ def make_root(root) -> list[str]:
     if OLD_ROOT_CTX in cur:
         md.write_text(cur.replace(OLD_ROOT_CTX, NEW_ROOT_CTX), encoding="utf-8")
         written.append(str(md))
+    cur = md.read_text(encoding="utf-8")
+    new = cur
+    for old_line, line in _order_lines():         # 0.4.23 정산표 뒤 분석적 검토 · 중요성. 예전 문구 그대로인 줄만 바꾼다
+        new = new.replace(old_line, line)
+    if new != cur:
+        md.write_text(new, encoding="utf-8")
+        if str(md) not in written:
+            written.append(str(md))
     if ensure_root_section(md) and str(md) not in written:   # 0.4.23 사무소 정보 칸(설치 때 묻는다)
         written.append(str(md))
     return written
+
+
+OLD_ORDER_LIST = "한 단계(요청자료 · 정산표 · 분개 테스트 · 조서 초안 · 절차 점검 · DSD 푸팅 · 현금흐름표)를 마치면"
+OLD_STEP4 = ("4. 「사전 분석」 · 「위험평가」 를 시키면 `_색인/시작자료.json` 의 증감과 전기조서를 읽고, "
+             "다시 볼 계정마다 회계위키 감리지적사례와 기준서 문단을 붙여 `2000 위험평가/사전분석_메모.md` 에 쓴다.")
+
+
+def _order_lines() -> list[tuple[str, str]]:
+    """설치된 감사 루트 CLAUDE.md 의 0.4.22 문구 → 지금 ROOT_CLAUDE_MD 의 같은 줄."""
+    new_list = next(l for l in ROOT_CLAUDE_MD.splitlines() if l.startswith("1. 세션을 열면"))
+    new_list = new_list[new_list.index("한 단계("):new_list.index("를 마치면") + len("를 마치면")]
+    i = ROOT_CLAUDE_MD.index("4. 정산표 다음은 위험평가다")
+    new4 = ROOT_CLAUDE_MD[i:ROOT_CLAUDE_MD.index("\n5. ", i)]
+    return [(OLD_ORDER_LIST, new_list), (OLD_STEP4, new4)]
 
 
 PRIOR_FILE = "_기록/작년감사폴더.txt"   # 2026-12-05 대표: 옮기기는 사람이 한다. 에이전트는 어느 폴더에서 가져올지만 안다
