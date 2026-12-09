@@ -1,4 +1,4 @@
-"""감사에이전트 명령줄: setup · newcase · intake · next · status · team · board · changes · mark · check · pm."""
+"""감사에이전트 명령줄: setup · newcase · intake · next · status · team(--progress) · board · changes · mark · check · pm."""
 from __future__ import annotations
 
 import argparse
@@ -105,6 +105,9 @@ def main(argv=None) -> int:
     m.add_argument("--root")
     m.add_argument("--publish", action="store_true", help="아티팩트로 올릴 게시용 파일을 만든다(기본)")
     m.add_argument("--set-url", help="게시한 AI감사팀 주소를 감사 루트에 적어 둔다")
+    m.add_argument("--progress", action="store_true",
+                   help="회사마다 단계 · 조서 진척을 집계해 화면 저장소에 넣을 ops 파일을 쓴다(0.4.24)")
+    m.add_argument("--out", help="--progress 결과 파일. 없으면 <감사 루트>/_감사매니저/AI감사팀_진척.json")
     b = sub.add_parser("board", help="회사 한 건의 감사대시보드(스킬 · 에이전트 · 회계사 구분)")
     b.add_argument("--case", help="회사 폴더. 없으면 지금 폴더에서 찾는다")
     b.add_argument("--open", action="store_true")
@@ -273,6 +276,15 @@ def main(argv=None) -> int:
             print(f"{e}: {args.set_url}", file=sys.stderr)
             return 2
         print(f"게시 주소  {args.set_url}")
+    elif args.cmd == "team" and args.progress:
+        from progress import collect_all, summary_lines
+        res = collect_all(root)
+        out = Path(args.out) if args.out else root / "_감사매니저" / "AI감사팀_진척.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(res["ops"], ensure_ascii=False), encoding="utf-8")
+        print(f"진척 파일  {out}")
+        for line in summary_lines(res):
+            print(line)
     elif args.cmd == "team":
         print(f"게시용 파일  {write_team_publish(root, cwd=Path.cwd())}")
         print(f"게시 주소  {get_team_url(root) or '없음'}")
